@@ -34,12 +34,15 @@
       "server/**/*",
       "client/dist/**/*",
       "electron/**/*",
+      "build/icon.png",
       "package.json"
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": ["nsis", "portable"]
     },
     "linux": {
+      "icon": "build/icon.png",
       "target": ["tar.gz"]
     }
   }

@@ -75,6 +75,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 650,
     title: 'ProntoFix',
+    icon: path.join(__dirname, '../build/icon.png'),
     backgroundColor: '#030712',
     autoHideMenuBar: true,
     webPreferences: {
