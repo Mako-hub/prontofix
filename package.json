@@ -1,0 +1,46 @@
+{
+  "name": "prontofix",
+  "version": "1.0.0",
+  "description": "Professional cross-platform remote desktop and collaboration suite",
+  "author": "Mako Luciano",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "concurrently \"npm run server\" \"npm run client\"",
+    "server": "node server/index.js",
+    "client": "cd client && npm run dev",
+    "build:client": "cd client && npm run build",
+    "electron:dev": "npm run build:client && electron electron/main.js",
+    "build:win": "npm run build:client && electron-builder --win",
+    "build:linux": "npm run build:client && electron-builder --linux",
+    "test": "node --test tests/*.test.js client/tests/*.test.mjs"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.prontofix.app",
+    "productName": "ProntoFix",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "server/**/*",
+      "client/dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": ["nsis", "portable"]
+    },
+    "linux": {
+      "target": ["tar.gz"]
+    }
+  }
+}

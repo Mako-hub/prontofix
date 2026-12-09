@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+client/node_modules/
+env/
+
+# Build outputs & installers
+client/dist/
+release/
+release-build/
+
+# Local backups
+_backup_*/
+
+# Secrets, TLS certs & local runtime data
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.dat
+identities.json
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
