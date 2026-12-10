@@ -137,6 +137,7 @@ ProntoFix/
 
 - **Windows:** genera `ProntoFix Setup 1.0.0.exe` (instalador) y `ProntoFix 1.0.0.exe` (portable) dentro de `release/`.
 - **Linux:** el audio `loopback` de captura se desactiva automáticamente en Linux para evitar fallos de captura de pantalla; en X11 muestra el selector de pantallas/ventanas y en Wayland usa el portal PipeWire del sistema.
+- **Android:** disponible como repositorio dedicado en [**Mako-hub/ProntoFix_android**](https://github.com/Mako-hub/ProntoFix_android) (descarga directa del APK en [Releases](https://github.com/Mako-hub/ProntoFix_android/releases)).
 
 ---
 
