@@ -1,6 +1,6 @@
 {
   "name": "prontofix",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Professional cross-platform remote desktop and collaboration suite",
   "author": "Mako Luciano",
   "main": "electron/main.js",
@@ -39,11 +39,17 @@
     ],
     "win": {
       "icon": "build/icon.ico",
-      "target": ["nsis", "portable"]
+      "target": [
+        "nsis",
+        "portable"
+      ]
     },
     "linux": {
       "icon": "build/icon.png",
-      "target": ["AppImage", "tar.gz"]
+      "target": [
+        "AppImage",
+        "tar.gz"
+      ]
     }
   }
 }

@@ -619,6 +619,7 @@ export default function useRemoteSession({
       setJoinStarting(false);
       activePeerRef.current = payload.hostId;
       joinedInfoRef.current = { roomId: payload.roomId, hostOs: payload.hostOs || '' };
+      callbacksRef.current.onHistory?.(payload.roomId, payload.hostOs || '');
       setRtcState('signaling');
       changeMode('viewer');
     });
@@ -723,6 +724,7 @@ export default function useRemoteSession({
       reportError('invalidCode');
       return;
     }
+    callbacksRef.current.onHistory?.(cleanId, '');
     const operation = ++operationRef.current;
     setJoinStarting(true);
     setErrorMsg('');

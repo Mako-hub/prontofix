@@ -61,6 +61,7 @@ export function sanitizeContact(raw) {
   const deviceName = typeof raw.deviceName === 'string' ? raw.deviceName.trim().slice(0, 60) : '';
   const os = normalizeOs(raw.os);
   const favorite = Boolean(raw.favorite);
+  const autoSaved = Boolean(raw.autoSaved);
   const lastConnected = typeof raw.lastConnected === 'number' && Number.isFinite(raw.lastConnected)
     ? raw.lastConnected
     : null;
@@ -71,7 +72,40 @@ export function sanitizeContact(raw) {
     ? raw.deletedAt
     : null;
 
-  return { id, alias, deviceName, os, tags, note, favorite, lastConnected, createdAt, deletedAt };
+  return { id, alias, deviceName, os, tags, note, favorite, autoSaved, lastConnected, createdAt, deletedAt };
+}
+
+export function upsertUsedContact(contacts, { id, os = '', timestamp = Date.now() } = {}) {
+  const cleanId = typeof id === 'string' ? id.replace(/\s+/g, '').trim() : '';
+  if (!ROOM_ID_REGEX.test(cleanId)) return contacts;
+
+  const normalizedOs = normalizeOs(os);
+  const ts = typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : Date.now();
+  const existing = contacts.find((contact) => contact.id === cleanId);
+
+  if (existing) {
+    return contacts.map((contact) =>
+      contact.id === cleanId
+        ? { ...contact, os: normalizedOs || contact.os || '', lastConnected: ts }
+        : contact
+    );
+  }
+
+  const created = sanitizeContact({
+    id: cleanId,
+    alias: formatDeviceId(cleanId),
+    deviceName: '',
+    os: normalizedOs,
+    tags: [],
+    note: '',
+    favorite: false,
+    autoSaved: true,
+    lastConnected: ts,
+    createdAt: ts,
+    deletedAt: null
+  });
+  if (!created) return contacts;
+  return [created, ...contacts].slice(0, MAX_CONTACTS);
 }
 
 export function loadContacts() {
@@ -160,7 +194,7 @@ export function exportContactsPayload(contacts) {
       app: 'ProntoFix',
       version: 2,
       exportedAt: new Date().toISOString(),
-      contacts: contacts.map(({ id, alias, deviceName, os, tags, note, favorite, createdAt, lastConnected }) => ({
+      contacts: contacts.map(({ id, alias, deviceName, os, tags, note, favorite, autoSaved, createdAt, lastConnected }) => ({
         id,
         alias,
         deviceName,
@@ -168,6 +202,7 @@ export function exportContactsPayload(contacts) {
         tags,
         note,
         favorite,
+        autoSaved: Boolean(autoSaved),
         createdAt,
         lastConnected
       }))

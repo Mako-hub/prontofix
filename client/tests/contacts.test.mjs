@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   sanitizeContact,
+  upsertUsedContact,
   exportContactsPayload,
   parseImportedContactsDetailed,
   loadRecents,
@@ -71,4 +72,30 @@ test('recents and trash loading deduplicates IDs and normalizes timestamps', () 
     { id: '123456789', alias: 'Duplicate', deletedAt: 200 }
   ]));
   assert.equal(loadTrash().length, 1);
+});
+
+test('upsertUsedContact auto-saves new IDs and updates existing contacts without overwriting custom alias', () => {
+  const initial = upsertUsedContact([], { id: '123 456 789', os: '', timestamp: 1000 });
+  assert.equal(initial.length, 1);
+  assert.equal(initial[0].id, '123456789');
+  assert.equal(initial[0].alias, '123 456 789');
+  assert.equal(initial[0].autoSaved, true);
+  assert.equal(initial[0].os, '');
+  assert.equal(initial[0].lastConnected, 1000);
+
+  const enriched = upsertUsedContact(initial, { id: '123456789', os: 'WINDOWS', timestamp: 2000 });
+  assert.equal(enriched.length, 1);
+  assert.equal(enriched[0].os, 'windows');
+  assert.equal(enriched[0].lastConnected, 2000);
+  assert.equal(enriched[0].autoSaved, true);
+
+  const renamed = [{ ...enriched[0], alias: 'PC Recepción', autoSaved: false }];
+  const reconnected = upsertUsedContact(renamed, { id: '123456789', os: '', timestamp: 3000 });
+  assert.equal(reconnected.length, 1);
+  assert.equal(reconnected[0].alias, 'PC Recepción');
+  assert.equal(reconnected[0].autoSaved, false);
+  assert.equal(reconnected[0].os, 'windows');
+  assert.equal(reconnected[0].lastConnected, 3000);
+
+  assert.deepEqual(upsertUsedContact(reconnected, { id: 'invalid' }), reconnected);
 });

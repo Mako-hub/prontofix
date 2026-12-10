@@ -8,7 +8,7 @@ import { translations } from './translations';
 import { hasCryptoSubtle } from './identity';
 import {
   loadContacts, saveContacts, loadRecents, saveRecents,
-  loadTrash, saveTrash
+  loadTrash, saveTrash, upsertUsedContact
 } from './contacts';
 import ContactsModal from './ContactsModal';
 import useRemoteSession, { normalizeServerUrl } from './useRemoteSession';
@@ -117,7 +117,7 @@ export default function App() {
   const [serverUrl, setServerUrl] = useState(initialPreferences.current.serverUrl);
   const [serverUrlDraft, setServerUrlDraft] = useState(initialPreferences.current.serverUrl);
   const [serverTestState, setServerTestState] = useState({ status: 'idle', message: '' });
-  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [appVersion, setAppVersion] = useState('1.0.1');
   const contactsRef = useRef(contacts);
   const recentsRef = useRef(recents);
   const trashRef = useRef(trash);
@@ -181,15 +181,16 @@ export default function App() {
     if (!/^\d{9}$/.test(connectedRoomId || '')) return;
     const now = Date.now();
     const previousRecent = recentsRef.current.find(item => item.id === connectedRoomId);
+    const resolvedOs = remoteOs || previousRecent?.os || '';
     commitRecents([
-      { id: connectedRoomId, os: remoteOs || previousRecent?.os || '', lastConnected: now },
+      { id: connectedRoomId, os: resolvedOs, lastConnected: now },
       ...recentsRef.current.filter(item => item.id !== connectedRoomId)
     ]);
-    if (contactsRef.current.some(contact => contact.id === connectedRoomId)) {
-      commitContacts(contactsRef.current.map(contact => contact.id === connectedRoomId
-        ? { ...contact, os: remoteOs || contact.os || '', lastConnected: now }
-        : contact));
-    }
+    commitContacts(upsertUsedContact(contactsRef.current, {
+      id: connectedRoomId,
+      os: resolvedOs,
+      timestamp: now
+    }));
   }, [commitContacts, commitRecents]);
 
   const clearSessionUi = useCallback(() => {
@@ -336,6 +337,7 @@ export default function App() {
       const existing = contactsRef.current.find(item => item.id === originalId || item.id === contact.id);
       const merged = {
         ...contact,
+        autoSaved: false,
         lastConnected: existing?.lastConnected || contact.lastConnected || null,
         createdAt: existing?.createdAt || contact.createdAt
       };

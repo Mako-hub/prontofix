@@ -207,12 +207,15 @@ export default function ContactsModal({
     });
   };
 
+  const isUnnamedAutoContact = (contact) =>
+    Boolean(contact?.autoSaved && contact.alias === formatDeviceId(contact.id));
+
   const openEditForm = (contact) => {
     setFormError('');
     setEditingForm({
       originalId: contact.id,
       id: contact.id,
-      alias: contact.alias,
+      alias: isUnnamedAutoContact(contact) ? '' : contact.alias,
       deviceName: contact.deviceName || '',
       os: contact.os || getStatusInfo(contact.id).os || '',
       tags: contact.tags.join(', '),
@@ -231,7 +234,8 @@ export default function ContactsModal({
       os: editingForm.os,
       tags: editingForm.tags,
       note: editingForm.note,
-      favorite: editingForm.favorite
+      favorite: editingForm.favorite,
+      autoSaved: false
     });
     if (!clean) {
       setFormError(t.contactValidationError);
@@ -704,6 +708,7 @@ export default function ContactsModal({
                 ) : (
                   filteredRecents.map((item) => {
                     const saved = contactsById.get(item.id);
+                    const unnamedSaved = isUnnamedAutoContact(saved);
                     const status = getStatusInfo(item.id);
                     const resolvedOs = status.os || item.os || saved?.os || '';
                     return (
@@ -714,7 +719,7 @@ export default function ContactsModal({
                         <div className="flex items-center space-x-3.5 min-w-0">
                           <div className="relative flex-shrink-0">
                             <div className="w-10 h-10 rounded-xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-300 font-bold text-xs">
-                              {saved ? saved.alias.slice(0, 2).toUpperCase() : '#'}
+                              {saved && !unnamedSaved ? saved.alias.slice(0, 2).toUpperCase() : '#'}
                             </div>
                             <span
                               title={status.online ? t.onlineLabel : t.offlineLabel}
@@ -727,7 +732,7 @@ export default function ContactsModal({
                           <div className="min-w-0">
                             <div className="flex items-center space-x-2 flex-wrap gap-y-1">
                               <span className="text-sm font-bold text-white truncate">
-                                {saved ? saved.alias : formatDeviceId(item.id)}
+                                {saved && !unnamedSaved ? saved.alias : formatDeviceId(item.id)}
                               </span>
                               <OsBadge os={resolvedOs} />
                               {status.requiresPassword && (
@@ -738,9 +743,14 @@ export default function ContactsModal({
                                   <Key className="w-3.5 h-3.5" />
                                 </span>
                               )}
-                              {saved && (
+                              {saved && !unnamedSaved && (
                                 <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                                   {t.savedBadge}
+                                </span>
+                              )}
+                              {unnamedSaved && (
+                                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/25">
+                                  {t.unnamedBadge}
                                 </span>
                               )}
                             </div>
@@ -755,14 +765,22 @@ export default function ContactsModal({
                         </div>
 
                         <div className="flex items-center space-x-2 flex-shrink-0">
-                          {!saved && (
+                          {!saved ? (
                             <button
                               onClick={() => openNewForm(item.id, resolvedOs)}
                               className="px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-200 rounded-xl text-xs font-bold transition-all"
                             >
                               {t.saveFromRecentBtn}
                             </button>
-                          )}
+                          ) : unnamedSaved ? (
+                            <button
+                              onClick={() => openEditForm(saved)}
+                              className="px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-amber-500/35 text-amber-300 rounded-xl text-xs font-bold flex items-center space-x-1 transition-all"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>{t.renameContactBtn}</span>
+                            </button>
+                          ) : null}
                           <button
                             onClick={() => onConnect(item.id)}
                             className="px-3.5 py-2 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 rounded-xl text-xs font-black flex items-center space-x-1 shadow-md shadow-amber-500/15 transition-all"
@@ -795,6 +813,7 @@ export default function ContactsModal({
                 filteredContacts.map((contact) => {
                   const status = getStatusInfo(contact.id);
                   const resolvedOs = status.os || contact.os || '';
+                  const unnamed = isUnnamedAutoContact(contact);
                   return (
                     <div
                       key={contact.id}
@@ -803,7 +822,7 @@ export default function ContactsModal({
                       <div className="flex items-start space-x-3.5 min-w-0">
                         <div className="relative flex-shrink-0 mt-0.5">
                           <div className="w-11 h-11 rounded-xl bg-gradient-to-tr from-amber-500/15 to-indigo-500/20 border border-slate-700/80 flex items-center justify-center text-white font-black text-xs tracking-wide">
-                            {contact.alias.slice(0, 2).toUpperCase()}
+                            {unnamed ? '#' : contact.alias.slice(0, 2).toUpperCase()}
                           </div>
                           <span
                             title={status.online ? t.onlineLabel : t.offlineLabel}
@@ -815,9 +834,20 @@ export default function ContactsModal({
 
                         <div className="min-w-0">
                           <div className="flex items-center space-x-2 flex-wrap gap-y-1">
-                            <span className="text-sm font-bold text-white truncate">
-                              {contact.alias}
+                            <span className={`text-sm font-bold text-white truncate ${unnamed ? 'font-mono tracking-wider text-amber-300' : ''}`}>
+                              {unnamed ? formatDeviceId(contact.id) : contact.alias}
                             </span>
+                            {unnamed && (
+                              <button
+                                type="button"
+                                onClick={() => openEditForm(contact)}
+                                className="inline-flex items-center space-x-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition-colors"
+                                title={t.editContactTitle}
+                              >
+                                <Pencil className="w-2.5 h-2.5" />
+                                <span>{t.unnamedBadge}</span>
+                              </button>
+                            )}
                             <OsBadge os={resolvedOs} />
                             <span
                               className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
@@ -839,12 +869,20 @@ export default function ContactsModal({
                           </div>
 
                           <div className="flex items-center space-x-2 flex-wrap text-xs font-mono mt-0.5">
-                            <span className="font-bold text-amber-400/90 tracking-wider">
-                              {formatDeviceId(contact.id)}
-                            </span>
+                            {unnamed ? (
+                              contact.lastConnected && (
+                                <span className="font-sans text-[11px] text-slate-500">
+                                  {formatDate(contact.lastConnected)}
+                                </span>
+                              )
+                            ) : (
+                              <span className="font-bold text-amber-400/90 tracking-wider">
+                                {formatDeviceId(contact.id)}
+                              </span>
+                            )}
                             {contact.deviceName && (
                               <>
-                                <span className="text-slate-600">•</span>
+                                {(!unnamed || contact.lastConnected) && <span className="text-slate-600">•</span>}
                                 <span className="text-[11px] text-slate-400 truncate max-w-[200px]">
                                   {contact.deviceName}
                                 </span>
