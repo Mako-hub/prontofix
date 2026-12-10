@@ -241,3 +241,57 @@ test('WAN server exposes health and TURN ICE config and allows desktop origins w
     })
   );
 });
+
+test('Cloudflare TURN integration fetches and caches short-lived ICE servers', async t => {
+  const http = require('http');
+  let cfCalls = 0;
+  const mockCf = http.createServer((req, res) => {
+    cfCalls += 1;
+    assert.equal(req.method, 'POST');
+    assert.equal(req.url, '/v1/turn/keys/test-key-id/credentials/generate-ice-servers');
+    assert.equal(req.headers.authorization, 'Bearer test-secret-token');
+    res.writeHead(201, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      iceServers: [
+        { urls: ['stun:stun.cloudflare.com:3478'] },
+        {
+          urls: ['turns:turn.cloudflare.com:443?transport=tcp'],
+          username: 'cf-temp-user',
+          credential: 'cf-temp-pass'
+        }
+      ]
+    }));
+  });
+  await new Promise(resolve => mockCf.listen(0, '127.0.0.1', resolve));
+  const cfPort = mockCf.address().port;
+
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prontofix-test-cf-'));
+  const runtime = await startServer({
+    host: '127.0.0.1',
+    port: 0,
+    dataDir,
+    turnKeyId: 'test-key-id',
+    turnKeyApiToken: 'test-secret-token',
+    cfTurnEndpoint: `http://127.0.0.1:${cfPort}`
+  });
+  t.after(async () => {
+    await runtime.close();
+    await new Promise(resolve => mockCf.close(resolve));
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const health = await (await fetch(`${runtime.origin}/health`)).json();
+  assert.equal(health.hasTurn, true);
+  assert.equal(health.turnProvider, 'cloudflare');
+
+  const first = await (await fetch(`${runtime.origin}/api/ice-config`)).json();
+  const second = await (await fetch(`${runtime.origin}/api/ice-config`)).json();
+  assert.equal(cfCalls, 1);
+  assert.ok(first.iceServers.some(s => s.username === 'cf-temp-user' && s.credential === 'cf-temp-pass'));
+  assert.ok(second.iceServers.some(s => s.username === 'cf-temp-user'));
+
+  const blocked = await fetch(`${runtime.origin}/api/ice-config`, {
+    headers: { Origin: 'https://evil.example' }
+  });
+  assert.equal(blocked.status, 403);
+});

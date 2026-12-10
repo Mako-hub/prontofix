@@ -159,7 +159,55 @@ async function startServer(options = {}) {
     return defaults;
   }
 
-  const iceServers = buildIceServers();
+  const staticIceServers = buildIceServers();
+  const cfTurnKeyId = String(options.turnKeyId || process.env.TURN_KEY_ID || process.env.CF_TURN_KEY_ID || '').trim();
+  const cfTurnApiToken = String(options.turnKeyApiToken || process.env.TURN_KEY_API_TOKEN || process.env.CF_TURN_API_TOKEN || '').trim();
+  const cfTurnTtl = Math.max(300, Math.min(86400, Number(options.turnKeyTtl || process.env.TURN_KEY_TTL) || 14400));
+  const cfTurnEndpoint = options.cfTurnEndpoint || 'https://rtc.live.cloudflare.com';
+  const hasCloudflareTurn = Boolean(cfTurnKeyId && cfTurnApiToken);
+  const iceConfigLimiter = createRateLimiter({ windowMs: 600000, blockMs: 600000, maxAttempts: 40 });
+  let cachedCloudflareIce = null;
+  let cachedCloudflareUntil = 0;
+
+  async function resolveIceServers() {
+    if (!hasCloudflareTurn) return staticIceServers;
+    const now = Date.now();
+    if (cachedCloudflareIce && now < cachedCloudflareUntil) return cachedCloudflareIce;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      const res = await fetch(
+        `${cfTurnEndpoint}/v1/turn/keys/${encodeURIComponent(cfTurnKeyId)}/credentials/generate-ice-servers`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cfTurnApiToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ ttl: cfTurnTtl }),
+          signal: controller.signal
+        }
+      );
+      clearTimeout(timer);
+      if (!res.ok) throw new Error(`CF_TURN_HTTP_${res.status}`);
+      const data = await res.json();
+      const cfServers = Array.isArray(data?.iceServers)
+        ? data.iceServers
+        : (data?.iceServers ? [data.iceServers] : []);
+      if (cfServers.length > 0) {
+        const merged = [...cfServers, ...staticIceServers.filter(entry => {
+          const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+          return list.some(url => typeof url === 'string' && /^stun:/i.test(url));
+        })];
+        cachedCloudflareIce = merged;
+        cachedCloudflareUntil = now + Math.min(15 * 60 * 1000, Math.floor((cfTurnTtl * 1000) / 4));
+        return merged;
+      }
+    } catch (error) {
+      console.error('Cloudflare TURN credential generation failed:', error.message);
+    }
+    return staticIceServers;
+  }
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -241,22 +289,36 @@ async function startServer(options = {}) {
     res.setHeader('Cache-Control', 'no-store');
   }
 
+  const hasStaticTurn = staticIceServers.some(entry => {
+    const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+    return list.some(url => typeof url === 'string' && /^turns?:/i.test(url));
+  });
+
   app.get('/health', (req, res) => {
     applyApiCors(req, res);
     res.json({
       ok: true,
       service: 'prontofix',
       activeSessions: activeSessions.size,
-      hasTurn: iceServers.some(entry => {
-        const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
-        return list.some(url => typeof url === 'string' && /^turns?:/i.test(url));
-      })
+      hasTurn: hasCloudflareTurn || hasStaticTurn,
+      turnProvider: hasCloudflareTurn ? 'cloudflare' : (hasStaticTurn ? 'custom' : 'none')
     });
   });
 
-  app.get('/api/ice-config', (req, res) => {
+  app.get('/api/ice-config', async (req, res) => {
     applyApiCors(req, res);
-    res.json({ iceServers });
+    if (req.headers.origin && !isAllowedOrigin(req.headers.origin, req)) {
+      res.status(403).json({ error: 'Origin not allowed' });
+      return;
+    }
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    if (iceConfigLimiter.isBlocked(ip)) {
+      res.status(429).json({ iceServers: staticIceServers });
+      return;
+    }
+    iceConfigLimiter.record(ip);
+    const resolved = await resolveIceServers();
+    res.json({ iceServers: resolved });
   });
 
   app.use(express.static(path.join(__dirname, '../client/dist'), {
