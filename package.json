@@ -43,7 +43,7 @@
     },
     "linux": {
       "icon": "build/icon.png",
-      "target": ["tar.gz"]
+      "target": ["AppImage", "tar.gz"]
     }
   }
 }

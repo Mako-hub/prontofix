@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: prontofix-signaling
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev && npm --prefix client ci && npm --prefix client run build
+    startCommand: node server/index.js
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: "true"
+      - key: ALLOW_DESKTOP_CLIENTS
+        value: "true"
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false

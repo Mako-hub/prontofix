@@ -127,12 +127,46 @@ async function startServer(options = {}) {
   server.requestTimeout = 30000;
   server.keepAliveTimeout = 5000;
 
+  const trustProxy = options.trustProxy ?? (process.env.TRUST_PROXY === 'true' || process.env.TRUST_PROXY === '1');
+  const allowDesktopClients = options.allowDesktopClients ?? (process.env.ALLOW_DESKTOP_CLIENTS !== 'false');
+  if (trustProxy) app.set('trust proxy', 1);
+
+  function buildIceServers() {
+    const defaults = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' }
+    ];
+    const rawJson = options.iceServersJson || process.env.ICE_SERVERS_JSON;
+    if (rawJson) {
+      try {
+        const parsed = JSON.parse(rawJson);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      } catch {}
+    }
+    const turnUrls = String(options.turnUrls || process.env.TURN_URLS || process.env.TURN_URL || '')
+      .split(',')
+      .map(value => value.trim())
+      .filter(Boolean);
+    if (turnUrls.length > 0) {
+      const turnEntry = { urls: turnUrls };
+      const username = options.turnUsername || process.env.TURN_USERNAME || '';
+      const credential = options.turnCredential || process.env.TURN_CREDENTIAL || '';
+      if (username) turnEntry.username = username;
+      if (credential) turnEntry.credential = credential;
+      return [...defaults, turnEntry];
+    }
+    return defaults;
+  }
+
+  const iceServers = buildIceServers();
+
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=(), usb=()');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; media-src 'self' blob: mediastream:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* ws: wss:; media-src 'self' blob: mediastream:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     if (isTls) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     next();
   });
@@ -140,8 +174,12 @@ async function startServer(options = {}) {
   const explicitAllowedOrigins = new Set((options.allowedOrigins || process.env.ALLOWED_ORIGINS || '')
     .split(',').map(value => value.trim()).filter(Boolean));
 
+  function isLoopbackHost(hostname) {
+    return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(hostname);
+  }
+
   function isPrivateLanHost(hostname) {
-    if (['localhost', '127.0.0.1', '::1', '[::1]'].includes(hostname)) return true;
+    if (isLoopbackHost(hostname)) return true;
     const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
     if (!match || match.slice(1).some(part => Number(part) > 255)) return false;
     const a = Number(match[1]);
@@ -154,11 +192,17 @@ async function startServer(options = {}) {
     return address && typeof address === 'object' ? address.port : requestedPort;
   }
 
-  function isAllowedOrigin(origin) {
+  function isAllowedOrigin(origin, req) {
     if (!origin || explicitAllowedOrigins.has(origin)) return true;
     try {
       const parsed = new URL(origin);
       if (!['http:', 'https:'].includes(parsed.protocol)) return false;
+      if (req?.headers) {
+        const forwardedHost = trustProxy ? String(req.headers['x-forwarded-host'] || '').split(',')[0].trim() : '';
+        const requestHost = forwardedHost || String(req.headers.host || '').trim();
+        if (requestHost && parsed.host.toLowerCase() === requestHost.toLowerCase()) return true;
+      }
+      if (allowDesktopClients && parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname)) return true;
       const effectivePort = parsed.port ? Number(parsed.port) : parsed.protocol === 'https:' ? 443 : 80;
       return isPrivateLanHost(parsed.hostname) && [currentPort(), 5173].includes(effectivePort);
     } catch {
@@ -166,18 +210,53 @@ async function startServer(options = {}) {
     }
   }
 
+  function getClientIp(handshake) {
+    if (trustProxy && handshake?.headers?.['x-forwarded-for']) {
+      const forwarded = String(handshake.headers['x-forwarded-for']).split(',')[0].trim();
+      if (forwarded) return forwarded;
+    }
+    return handshake?.address || 'unknown';
+  }
+
   const io = new Server(server, {
     maxHttpBufferSize: 100000,
     cors: {
       origin(origin, callback) {
-        callback(isAllowedOrigin(origin) ? null : new Error('Origin not allowed'), isAllowedOrigin(origin));
+        callback(null, true);
       },
       methods: ['GET', 'POST']
     },
     allowRequest(req, callback) {
-      const allowed = isAllowedOrigin(req.headers.origin);
+      const allowed = isAllowedOrigin(req.headers.origin, req);
       callback(allowed ? null : 'Origin not allowed', allowed);
     }
+  });
+
+  function applyApiCors(req, res) {
+    const origin = req.headers.origin;
+    if (origin && isAllowedOrigin(origin, req)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.setHeader('Cache-Control', 'no-store');
+  }
+
+  app.get('/health', (req, res) => {
+    applyApiCors(req, res);
+    res.json({
+      ok: true,
+      service: 'prontofix',
+      activeSessions: activeSessions.size,
+      hasTurn: iceServers.some(entry => {
+        const list = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+        return list.some(url => typeof url === 'string' && /^turns?:/i.test(url));
+      })
+    });
+  });
+
+  app.get('/api/ice-config', (req, res) => {
+    applyApiCors(req, res);
+    res.json({ iceServers });
   });
 
   app.use(express.static(path.join(__dirname, '../client/dist'), {
@@ -371,10 +450,11 @@ async function startServer(options = {}) {
   }
 
   io.use((socket, next) => {
-    const ip = socket.handshake.address || 'unknown';
+    const ip = getClientIp(socket.handshake);
     const count = connectionsByIp.get(ip) || 0;
     if (count >= MAX_CONNECTIONS_PER_IP) return next(new Error('Too many concurrent connections'));
     connectionsByIp.set(ip, count + 1);
+    socket.data.clientIp = ip;
     next();
   });
 
@@ -401,7 +481,7 @@ async function startServer(options = {}) {
   cleanupTimer.unref();
 
   io.on('connection', socket => {
-    const clientIp = socket.handshake.address || 'unknown';
+    const clientIp = socket.data.clientIp || getClientIp(socket.handshake);
     const assignedRoomId = generateUniqueRoomId();
     ephemeralAssignments.set(assignedRoomId, socket.id);
     socket.data.assignedRoomId = assignedRoomId;

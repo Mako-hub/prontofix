@@ -11,20 +11,32 @@ import {
   loadTrash, saveTrash
 } from './contacts';
 import ContactsModal from './ContactsModal';
-import useRemoteSession from './useRemoteSession';
+import useRemoteSession, { normalizeServerUrl } from './useRemoteSession';
 
 const PREFERENCES_KEY = 'prontofix_preferences_v1';
+const BUILD_DEFAULT_SERVER_URL = normalizeServerUrl(
+  import.meta.env.VITE_SIGNALING_URL ?? 'https://prontofix.onrender.com'
+);
 
 function loadPreferences() {
   try {
     const parsed = JSON.parse(localStorage.getItem(PREFERENCES_KEY) || '{}');
+    const savedServer = typeof parsed.serverUrl === 'string' ? normalizeServerUrl(parsed.serverUrl) : null;
     return {
       language: ['auto', 'es', 'en', 'de', 'it'].includes(parsed.language) ? parsed.language : 'auto',
       qualityMode: ['ultra', 'balanced', 'fast'].includes(parsed.qualityMode) ? parsed.qualityMode : 'ultra',
-      audioEnabled: typeof parsed.audioEnabled === 'boolean' ? parsed.audioEnabled : true
+      audioEnabled: typeof parsed.audioEnabled === 'boolean' ? parsed.audioEnabled : true,
+      serverUrl: savedServer !== null ? savedServer : BUILD_DEFAULT_SERVER_URL,
+      hasSavedServerUrl: typeof parsed.serverUrl === 'string'
     };
   } catch {
-    return { language: 'auto', qualityMode: 'ultra', audioEnabled: true };
+    return {
+      language: 'auto',
+      qualityMode: 'ultra',
+      audioEnabled: true,
+      serverUrl: BUILD_DEFAULT_SERVER_URL,
+      hasSavedServerUrl: false
+    };
   }
 }
 
@@ -53,6 +65,33 @@ function ProntoFixMark({ className = 'w-10 h-10', idPrefix = 'hdr' }) {
   );
 }
 
+function getVideoNormalizedCoords(videoEl, clientX, clientY) {
+  if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return null;
+  const rect = videoEl.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const videoRatio = videoEl.videoWidth / videoEl.videoHeight;
+  const boxRatio = rect.width / rect.height;
+  let renderWidth;
+  let renderHeight;
+  let offsetX;
+  let offsetY;
+  if (boxRatio > videoRatio) {
+    renderHeight = rect.height;
+    renderWidth = renderHeight * videoRatio;
+    offsetX = (rect.width - renderWidth) / 2;
+    offsetY = 0;
+  } else {
+    renderWidth = rect.width;
+    renderHeight = renderWidth / videoRatio;
+    offsetX = 0;
+    offsetY = (rect.height - renderHeight) / 2;
+  }
+  const x = (clientX - rect.left - offsetX) / renderWidth;
+  const y = (clientY - rect.top - offsetY) / renderHeight;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+  return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
+}
+
 export default function App() {
   const initialPreferences = useRef(loadPreferences());
   const [password, setPassword] = useState('');
@@ -61,7 +100,7 @@ export default function App() {
   const [inputPassword, setInputPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [copied, setCopied] = useState(false);
-  const [remoteControlActive] = useState(false);
+  const [allowControlOnAccept, setAllowControlOnAccept] = useState(true);
   const [chatOpen, setChatOpen] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -75,11 +114,16 @@ export default function App() {
   const [qualityMode, setQualityMode] = useState(initialPreferences.current.qualityMode);
   const [audioEnabled, setAudioEnabled] = useState(initialPreferences.current.audioEnabled);
   const [language, setLanguage] = useState(initialPreferences.current.language);
+  const [serverUrl, setServerUrl] = useState(initialPreferences.current.serverUrl);
+  const [serverUrlDraft, setServerUrlDraft] = useState(initialPreferences.current.serverUrl);
+  const [serverTestState, setServerTestState] = useState({ status: 'idle', message: '' });
   const [appVersion, setAppVersion] = useState('1.0.0');
   const contactsRef = useRef(contacts);
   const recentsRef = useRef(recents);
   const trashRef = useRef(trash);
   const copyTimerRef = useRef(null);
+  const stageRef = useRef(null);
+  const lastMoveSentRef = useRef(0);
 
   const activeLang = language !== 'auto'
     ? language
@@ -91,17 +135,26 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ language, qualityMode, audioEnabled }));
+      localStorage.setItem(PREFERENCES_KEY, JSON.stringify({ language, qualityMode, audioEnabled, serverUrl }));
     } catch (error) {
       console.error('Unable to persist preferences:', error);
     }
     document.documentElement.lang = activeLang;
-  }, [language, qualityMode, audioEnabled, activeLang]);
+  }, [language, qualityMode, audioEnabled, serverUrl, activeLang]);
 
   useEffect(() => {
     window.prontofixDesktop?.app?.getVersion().then(version => {
       if (version) setAppVersion(version);
     }).catch(() => {});
+    if (!initialPreferences.current.hasSavedServerUrl) {
+      window.prontofixDesktop?.app?.getConfig?.().then(cfg => {
+        const envUrl = normalizeServerUrl(cfg?.defaultServerUrl || '');
+        if (envUrl) {
+          setServerUrl(envUrl);
+          setServerUrlDraft(envUrl);
+        }
+      }).catch(() => {});
+    }
     return () => clearTimeout(copyTimerRef.current);
   }, []);
 
@@ -147,6 +200,7 @@ export default function App() {
   }, []);
 
   const session = useRemoteSession({
+    serverUrl,
     password,
     permanentPassword,
     inputRoomId,
@@ -160,12 +214,85 @@ export default function App() {
     onSessionReset: clearSessionUi
   });
   const {
-    socket, socketConnected, mode, roomId, isPermanentId, hostStarting,
+    socket, socketConnected, activeServerOrigin, isLocalOnly, mode, roomId, isPermanentId, hostStarting,
     joinStarting, pendingViewerId, rtcState, dataChannelOpen, messages,
-    transfers, playbackBlocked, localVideoRef, remoteVideoRef,
-    hostSession, connectToSession, resetSession, acceptViewer, rejectViewer,
+    transfers, playbackBlocked, localControlSupported, hostControlEnabled,
+    hostControlPending, controlRequestPending, remoteControlSupported,
+    remoteControlGranted, remoteControlRequested, remoteControlActive,
+    localVideoRef, remoteVideoRef, hostSession, connectToSession, resetSession,
+    acceptViewer, rejectViewer, enableHostControl, disableHostControl,
+    rejectControlRequest, toggleRemoteControl, sendRemoteInput,
     regenerateDeviceId, sendChat, sendFile, playRemote
   } = session;
+
+  useEffect(() => {
+    if (mode !== 'viewer' || !remoteControlActive) return undefined;
+    const isTypingTarget = target => {
+      if (!target || !(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+    const onKeyDown = e => {
+      if (isTypingTarget(e.target)) return;
+      e.preventDefault();
+      sendRemoteInput({ kind: 'keydown', key: e.key, code: e.code });
+    };
+    const onKeyUp = e => {
+      if (isTypingTarget(e.target)) return;
+      e.preventDefault();
+      sendRemoteInput({ kind: 'keyup', key: e.key, code: e.code });
+    };
+    const onBlur = () => {
+      sendRemoteInput({ kind: 'release' });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [mode, remoteControlActive, sendRemoteInput]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || mode !== 'viewer' || !remoteControlActive) return undefined;
+    const onWheel = e => {
+      const coords = getVideoNormalizedCoords(remoteVideoRef.current, e.clientX, e.clientY);
+      if (!coords) return;
+      e.preventDefault();
+      sendRemoteInput({ kind: 'wheel', dx: e.deltaX, dy: e.deltaY });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [mode, remoteControlActive, remoteVideoRef, sendRemoteInput]);
+
+  const handleVideoMouseMove = e => {
+    if (!remoteControlActive) return;
+    const now = performance.now();
+    if (now - lastMoveSentRef.current < 16) return;
+    const coords = getVideoNormalizedCoords(remoteVideoRef.current, e.clientX, e.clientY);
+    if (!coords) return;
+    lastMoveSentRef.current = now;
+    sendRemoteInput({ kind: 'move', x: coords.x, y: coords.y });
+  };
+
+  const handleVideoMouseDown = e => {
+    if (!remoteControlActive) return;
+    const coords = getVideoNormalizedCoords(remoteVideoRef.current, e.clientX, e.clientY);
+    if (!coords) return;
+    e.preventDefault();
+    stageRef.current?.focus();
+    sendRemoteInput({ kind: 'move', x: coords.x, y: coords.y });
+    sendRemoteInput({ kind: 'down', button: e.button });
+  };
+
+  const handleVideoMouseUp = e => {
+    if (!remoteControlActive) return;
+    e.preventDefault();
+    sendRemoteInput({ kind: 'up', button: e.button });
+  };
 
   useEffect(() => {
     if (!socket) return undefined;
@@ -332,6 +459,57 @@ export default function App() {
     if (file) sendFile(file);
   };
 
+  const activeServerHost = (() => {
+    try { return new URL(activeServerOrigin).host; } catch { return ''; }
+  })();
+
+  const openSettings = () => {
+    setServerUrlDraft(serverUrl);
+    setServerTestState({ status: 'idle', message: '' });
+    setSettingsOpen(true);
+  };
+
+  const testServerConnection = async () => {
+    const raw = serverUrlDraft.trim();
+    if (!raw) {
+      setServerTestState({ status: 'ok', message: t.localOnlyBadge });
+      return;
+    }
+    const normalized = normalizeServerUrl(raw);
+    if (!normalized) {
+      setServerTestState({ status: 'error', message: t.serverInvalidUrl });
+      return;
+    }
+    setServerTestState({ status: 'testing', message: t.serverTesting });
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      const res = await fetch(`${normalized}/health`, { cache: 'no-store', signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error(`HTTP_${res.status}`);
+      const data = await res.json();
+      if (!data?.ok) throw new Error('BAD_HEALTH');
+      setServerTestState({
+        status: 'ok',
+        message: data.hasTurn ? t.serverTestOkTurn : t.serverTestOk
+      });
+    } catch {
+      setServerTestState({ status: 'error', message: t.serverTestFail });
+    }
+  };
+
+  const saveSettings = () => {
+    const raw = serverUrlDraft.trim();
+    if (raw && !normalizeServerUrl(raw)) {
+      setServerTestState({ status: 'error', message: t.serverInvalidUrl });
+      return;
+    }
+    const nextUrl = raw ? normalizeServerUrl(raw) : '';
+    setServerUrl(nextUrl);
+    setServerUrlDraft(nextUrl);
+    setSettingsOpen(false);
+  };
+
   const connectionText = rtcState === 'connected'
     ? t.statusConnected
     : rtcState === 'failed'
@@ -358,10 +536,26 @@ export default function App() {
         </div>
 
         <div className="flex items-center space-x-4">
-          <div className={`hidden sm:flex items-center space-x-2 px-3 py-1.5 rounded-xl text-xs font-medium shadow-inner border ${socketConnected ? 'bg-emerald-950/40 border-emerald-800/40 text-emerald-400' : 'bg-slate-900 border-slate-800 text-slate-400'}`}>
-            <span className={`w-2 h-2 rounded-full ${socketConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`}></span>
-            <span>{socketConnected ? t.secureChannel : t.statusDisconnected}</span>
-          </div>
+          <button
+            onClick={openSettings}
+            className={`hidden sm:flex items-center space-x-2 px-3 py-1.5 rounded-xl text-xs font-medium shadow-inner border transition-colors ${
+              !socketConnected
+                ? 'bg-red-950/40 border-red-800/50 text-red-300 hover:border-red-500/70'
+                : isLocalOnly
+                  ? 'bg-amber-950/40 border-amber-700/50 text-amber-300 hover:border-amber-500/70'
+                  : 'bg-emerald-950/40 border-emerald-800/40 text-emerald-400 hover:border-emerald-500/60'
+            }`}
+            title={activeServerOrigin}
+          >
+            <span className={`w-2 h-2 rounded-full ${!socketConnected ? 'bg-red-500' : isLocalOnly ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`}></span>
+            <span>
+              {!socketConnected
+                ? t.statusDisconnected
+                : isLocalOnly
+                  ? t.localOnlyBadge
+                  : `${t.wanConnectedPrefix} ${activeServerHost}`}
+            </span>
+          </button>
 
           <button onClick={() => setContactsOpen(true)} className="px-3 py-2.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-amber-500/40 rounded-xl text-slate-300 hover:text-white transition-all shadow-sm flex items-center space-x-2 group relative" title={t.contactsTitle}>
             <Users className="w-4 h-4 text-amber-400 group-hover:scale-110 transition-transform duration-300" />
@@ -369,7 +563,7 @@ export default function App() {
             {contacts.length > 0 && <span className="text-[10px] font-mono font-black bg-amber-500/15 text-amber-300 border border-amber-500/30 px-1.5 py-0.5 rounded-md">{contacts.length}</span>}
           </button>
 
-          <button onClick={() => setSettingsOpen(true)} className="p-2.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-slate-300 hover:text-white transition-all shadow-sm group" title={t.settingsTitle}>
+          <button onClick={openSettings} className="p-2.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-slate-300 hover:text-white transition-all shadow-sm group" title={t.settingsTitle}>
             <Settings className="w-4 h-4 group-hover:rotate-90 transition-transform duration-300" />
           </button>
 
@@ -446,10 +640,49 @@ export default function App() {
             {pendingViewerId && (
               <div className="mb-6 p-4 bg-amber-950/30 border border-amber-800/50 rounded-2xl">
                 <p className="text-xs text-amber-200 mb-3">{t.incomingViewer}</p>
+                {localControlSupported && (
+                  <label className="flex items-center justify-center space-x-2 text-xs text-slate-200 mb-3 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={allowControlOnAccept}
+                      onChange={e => setAllowControlOnAccept(e.target.checked)}
+                      className="rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
+                    />
+                    <span>{t.allowRemoteControlCheck}</span>
+                  </label>
+                )}
                 <div className="flex space-x-2">
-                  <button onClick={acceptViewer} className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold">{t.acceptAndShare}</button>
+                  <button onClick={() => acceptViewer(allowControlOnAccept && localControlSupported)} className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold">{t.acceptAndShare}</button>
                   <button onClick={rejectViewer} className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold">{t.rejectViewer}</button>
                 </div>
+              </div>
+            )}
+            {controlRequestPending && (
+              <div className="mb-5 p-4 bg-amber-950/40 border border-amber-600/60 rounded-2xl">
+                <p className="text-xs text-amber-200 font-medium mb-3">{t.incomingControlRequest}</p>
+                <div className="flex space-x-2">
+                  <button onClick={enableHostControl} disabled={hostControlPending} className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold">{hostControlPending ? t.hostEnablingControl : t.allowControlBtn}</button>
+                  <button onClick={rejectControlRequest} disabled={hostControlPending} className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold">{t.denyControlBtn}</button>
+                </div>
+              </div>
+            )}
+            {dataChannelOpen && localControlSupported && (
+              <div className="mb-5 p-3.5 bg-slate-950/90 border border-slate-800 rounded-2xl flex items-center justify-between text-xs">
+                <span className={`flex items-center space-x-2 font-semibold ${hostControlEnabled ? 'text-emerald-400' : 'text-slate-400'}`}>
+                  <span className={`w-2 h-2 rounded-full ${hostControlEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`}></span>
+                  <span>{hostControlPending ? t.hostEnablingControl : (hostControlEnabled ? t.hostControlActive : t.hostControlInactive)}</span>
+                </span>
+                {hostControlEnabled ? (
+                  <button onClick={disableHostControl} className="px-3 py-1.5 bg-red-600/90 hover:bg-red-500 text-white rounded-xl font-bold text-[11px]">{t.hostDisableControlBtn}</button>
+                ) : (
+                  <button onClick={enableHostControl} disabled={hostControlPending} className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl font-bold text-[11px]">{t.hostEnableControlBtn}</button>
+                )}
+              </div>
+            )}
+            {errorMsg && (
+              <div className="mb-5 p-3 bg-red-950/40 border border-red-800/60 rounded-2xl text-xs text-red-300 flex items-center justify-between">
+                <span>{errorMsg}</span>
+                <button onClick={() => setErrorMsg('')} className="ml-2 text-red-400 hover:text-white font-bold">×</button>
               </div>
             )}
             <div className="bg-slate-950 p-5 rounded-2xl border border-slate-800 mb-6 shadow-inner">
@@ -470,8 +703,36 @@ export default function App() {
                 </span>
               </div>
               <div className="flex items-center space-x-2.5">
-                <button disabled className="px-3.5 py-2 rounded-xl font-bold transition-all flex items-center space-x-1.5 shadow-sm bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed" title={t.remoteControlUnavailable}>
-                  <Zap className="w-3.5 h-3.5" /><span>{t.remoteControlUnavailable}</span>
+                <button
+                  onClick={toggleRemoteControl}
+                  disabled={!dataChannelOpen || (!remoteControlSupported && !remoteControlActive)}
+                  className={`px-3.5 py-2 rounded-xl font-bold transition-all flex items-center space-x-1.5 shadow-sm border ${
+                    remoteControlActive
+                      ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 border-emerald-400'
+                      : remoteControlRequested
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 animate-pulse'
+                        : (dataChannelOpen && remoteControlSupported)
+                          ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400 cursor-pointer'
+                          : 'bg-slate-800 text-slate-500 border-slate-700 cursor-not-allowed'
+                  }`}
+                  title={
+                    remoteControlActive
+                      ? t.remoteControlActive
+                      : remoteControlSupported
+                        ? t.activateRemoteControl
+                        : t.remoteControlUnavailable
+                  }
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>
+                    {remoteControlActive
+                      ? t.remoteControlActive
+                      : remoteControlRequested
+                        ? t.remoteControlRequesting
+                        : remoteControlSupported
+                          ? t.activateRemoteControl
+                          : t.remoteControlUnavailable}
+                  </span>
                 </button>
                 <button onClick={() => { setFilesOpen(!filesOpen); setChatOpen(false); }} className={`p-2 rounded-xl border transition-all ${filesOpen ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}`} title={t.filesTitle}><Folder className="w-4 h-4" /></button>
                 <button onClick={() => { setChatOpen(!chatOpen); setFilesOpen(false); }} className={`p-2 rounded-xl border transition-all relative ${chatOpen ? 'bg-amber-500 text-slate-950 border-amber-400 font-bold' : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'}`} title={t.chatTitle}>
@@ -482,15 +743,29 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex-1 bg-black relative flex items-center justify-center overflow-hidden">
-              <video ref={remoteVideoRef} autoPlay playsInline onClick={playRemote} className="w-full h-full object-contain" />
-              {playbackBlocked && <button onClick={playRemote} className="absolute bottom-5 px-4 py-2 bg-amber-500 text-slate-950 rounded-xl text-xs font-bold">{t.playMedia}</button>}
-              {!remoteControlActive && (
-                <div className="absolute inset-0 bg-slate-950/40 backdrop-blur-[2px] flex items-center justify-center pointer-events-none">
-                  <div className="bg-slate-900 border border-slate-800 text-slate-200 px-5 py-3 rounded-2xl shadow-2xl text-xs pointer-events-auto flex items-center space-x-3">
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></span>
-                    <span>{t.viewerNotice.split(/(<b>.*?<\/b>)/g).map((part, idx) => part.startsWith('<b>') && part.endsWith('</b>') ? <b key={idx}>{part.slice(3, -4)}</b> : part)}</span>
-                  </div>
+            {errorMsg && (
+              <div className="px-5 py-2 bg-red-950/80 border-b border-red-800/60 text-xs text-red-200 flex items-center justify-between z-20">
+                <span>{errorMsg}</span>
+                <button onClick={() => setErrorMsg('')} className="text-red-300 hover:text-white font-bold">×</button>
+              </div>
+            )}
+
+            <div
+              ref={stageRef}
+              tabIndex={0}
+              onClick={() => { if (playbackBlocked) playRemote(); }}
+              onMouseMove={handleVideoMouseMove}
+              onMouseDown={handleVideoMouseDown}
+              onMouseUp={handleVideoMouseUp}
+              onContextMenu={e => { if (remoteControlActive) e.preventDefault(); }}
+              className={`flex-1 bg-black relative flex items-center justify-center overflow-hidden outline-none select-none ${remoteControlActive ? 'ring-2 ring-inset ring-emerald-500/70 cursor-crosshair' : ''}`}
+            >
+              <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-contain pointer-events-none" />
+              {playbackBlocked && <button onClick={playRemote} className="absolute bottom-5 px-4 py-2 bg-amber-500 text-slate-950 rounded-xl text-xs font-bold z-20">{t.playMedia}</button>}
+              {!remoteControlActive && dataChannelOpen && remoteControlSupported && !playbackBlocked && (
+                <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-slate-900/90 border border-slate-700/80 text-slate-200 px-4 py-2 rounded-full shadow-xl text-xs flex items-center space-x-2.5 z-10 pointer-events-none">
+                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                  <span>{t.viewerNotice.split(/(<b>.*?<\/b>)/g).map((part, idx) => part.startsWith('<b>') && part.endsWith('</b>') ? <b key={idx}>{part.slice(3, -4)}</b> : part)}</span>
                 </div>
               )}
             </div>
@@ -551,6 +826,35 @@ export default function App() {
             </div>
             <div className="space-y-4 text-xs">
               <div>
+                <label className="block font-bold text-slate-300 mb-2 uppercase text-[10px]">{t.serverUrlLabel}</label>
+                <div className="flex space-x-2">
+                  <input
+                    type="text"
+                    placeholder={t.serverUrlPlaceholder}
+                    value={serverUrlDraft}
+                    onChange={e => {
+                      setServerUrlDraft(e.target.value);
+                      if (serverTestState.status !== 'idle') setServerTestState({ status: 'idle', message: '' });
+                    }}
+                    className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 placeholder-slate-600 focus:outline-none focus:border-amber-500 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={testServerConnection}
+                    disabled={serverTestState.status === 'testing'}
+                    className="px-3 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 rounded-xl font-bold text-[11px] shrink-0"
+                  >
+                    {serverTestState.status === 'testing' ? t.serverTesting : t.serverTestBtn}
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-slate-400 leading-relaxed">{t.serverUrlHint}</p>
+                {serverTestState.message && (
+                  <p className={`mt-1.5 text-[11px] font-medium ${serverTestState.status === 'ok' ? 'text-emerald-400' : serverTestState.status === 'error' ? 'text-red-400' : 'text-amber-300'}`}>
+                    {serverTestState.message}
+                  </p>
+                )}
+              </div>
+              <div>
                 <label className="block font-bold text-slate-300 mb-2 uppercase text-[10px]">{t.languageLabel}</label>
                 <div className="relative">
                   <select value={language} onChange={e => setLanguage(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500 appearance-none font-medium cursor-pointer">
@@ -587,7 +891,7 @@ export default function App() {
                   </div>
                 </div>
               )}
-              <div className="pt-2"><button onClick={() => setSettingsOpen(false)} className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl shadow-md">{t.saveBtn}</button></div>
+              <div className="pt-2"><button onClick={saveSettings} className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-xl shadow-md">{t.saveBtn}</button></div>
             </div>
           </div>
         </div>

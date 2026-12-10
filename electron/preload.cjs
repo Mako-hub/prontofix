@@ -8,6 +8,19 @@ contextBridge.exposeInMainWorld('prontofixDesktop', {
     sign: nonce => ipcRenderer.invoke('identity:sign', nonce)
   },
   app: {
-    getVersion: () => ipcRenderer.invoke('app:get-version')
+    getVersion: () => ipcRenderer.invoke('app:get-version'),
+    getConfig: () => ipcRenderer.invoke('app:get-config')
+  },
+  remoteInput: {
+    status: () => ipcRenderer.invoke('remote-input:status'),
+    enable: () => ipcRenderer.invoke('remote-input:enable'),
+    disable: () => ipcRenderer.invoke('remote-input:disable'),
+    inject: event => ipcRenderer.send('remote-input:inject', event),
+    onStateChange: callback => {
+      if (typeof callback !== 'function') return () => {};
+      const listener = (_event, state) => callback(state);
+      ipcRenderer.on('remote-input:state', listener);
+      return () => ipcRenderer.removeListener('remote-input:state', listener);
+    }
   }
 });

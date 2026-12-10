@@ -27,11 +27,10 @@ Desarrollada por **Mako Luciano** — [makotech.ch](https://makotech.ch)
 
 ## Estado actual y hoja de ruta
 
-- **Implementado y probado:** señalización segura, identidad ECDSA, compartir pantalla WebRTC, aprobación del Host, chat y archivos por DataChannel, libreta de contactos completa y compilación de escritorio.
-- **Aún no implementado (deshabilitado de forma explícita en la UI):**
-  - Control remoto nativo de mouse y teclado.
+- **Implementado y probado:** señalización segura, identidad ECDSA, compartir pantalla WebRTC, aprobación del Host, **control remoto nativo de mouse y teclado** (Linux Wayland vía `xdg-desktop-portal`, Linux X11 vía `XTest` y Windows vía `SendInput`), chat y archivos por DataChannel, libreta de contactos completa y compilación de escritorio (`.AppImage`, `.tar.gz`, Windows).
+- **Hoja de ruta pendiente:**
   - Servidor central autoalojado + TURN/Relay para conexiones automáticas por Internet (WAN) sin configuración manual.
-  - Firma digital de ejecutables, ícono personalizado y actualizador automático.
+  - Firma digital de ejecutables y actualizador automático.
 
 ---
 

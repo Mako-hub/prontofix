@@ -182,3 +182,62 @@ test('occupied port rejects startup instead of trusting an existing service', as
     fs.rmSync(otherDir, { recursive: true, force: true });
   }
 });
+
+test('WAN server exposes health and TURN ICE config and allows desktop origins while blocking untrusted web origins', async t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prontofix-test-wan-'));
+  const runtime = await startServer({
+    host: '127.0.0.1',
+    port: 0,
+    dataDir,
+    turnUrls: 'turn:relay.example.com:3478,turns:relay.example.com:443?transport=tcp',
+    turnUsername: 'pfuser',
+    turnCredential: 'pfpass'
+  });
+  const sockets = [];
+  t.after(async () => {
+    sockets.forEach(socket => socket.close());
+    await runtime.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const healthRes = await fetch(`${runtime.origin}/health`, {
+    headers: { Origin: 'http://127.0.0.1:3000' }
+  });
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.headers.get('access-control-allow-origin'), 'http://127.0.0.1:3000');
+  const health = await healthRes.json();
+  assert.equal(health.ok, true);
+  assert.equal(health.hasTurn, true);
+
+  const iceRes = await fetch(`${runtime.origin}/api/ice-config`, {
+    headers: { Origin: 'http://127.0.0.1:3000' }
+  });
+  assert.equal(iceRes.status, 200);
+  const ice = await iceRes.json();
+  assert.ok(Array.isArray(ice.iceServers));
+  assert.ok(ice.iceServers.some(s => Array.isArray(s.urls) && s.urls.includes('turn:relay.example.com:3478') && s.username === 'pfuser'));
+
+  // Desktop client on loopback port 3000 connecting to server on another port must succeed
+  const desktopSocket = io(runtime.origin, {
+    reconnection: false,
+    transports: ['websocket'],
+    extraHeaders: { Origin: 'http://127.0.0.1:3000' }
+  });
+  sockets.push(desktopSocket);
+  const assigned = await waitFor(desktopSocket, 'assign-room-id');
+  assert.match(assigned.roomId, /^\d{9}$/);
+
+  // Untrusted third-party web origin must still be rejected
+  const evilSocket = io(runtime.origin, {
+    reconnection: false,
+    transports: ['websocket'],
+    extraHeaders: { Origin: 'https://evil.example' }
+  });
+  sockets.push(evilSocket);
+  await assert.rejects(
+    new Promise((resolve, reject) => {
+      evilSocket.once('connect', () => resolve());
+      evilSocket.once('connect_error', err => reject(err));
+    })
+  );
+});

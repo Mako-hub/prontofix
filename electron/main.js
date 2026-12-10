@@ -1,7 +1,8 @@
-const { app, BrowserWindow, session, shell, desktopCapturer, dialog, ipcMain, safeStorage } = require('electron');
+const { app, BrowserWindow, session, shell, desktopCapturer, dialog, ipcMain, safeStorage, screen } = require('electron');
 const path = require('path');
 const { startServer } = require('../server/index.js');
 const { createIdentityStore } = require('./identity-store.js');
+const { createRemoteInputController } = require('./remote-input.js');
 
 const ALLOWED_PERMISSIONS = new Set(['media', 'display-capture', 'clipboard-sanitized-write']);
 const ALLOWED_EXTERNAL_HOSTS = new Set(['makotech.ch', 'www.makotech.ch']);
@@ -9,6 +10,7 @@ let mainWindow = null;
 let runtime = null;
 let appOrigin = '';
 let identityStore = null;
+let remoteInput = null;
 let quitting = false;
 
 function isAppOrigin(rawUrl) {
@@ -96,7 +98,10 @@ function createWindow() {
     if (isSafeExternalUrl(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('closed', () => {
+    remoteInput?.disable('window_closed');
+    mainWindow = null;
+  });
 
   return mainWindow.loadURL(appOrigin).catch(error => {
     dialog.showErrorBox('ProntoFix', `No se pudo cargar la aplicación: ${error.message}`);
@@ -116,6 +121,23 @@ function registerIpcHandlers() {
     return identityStore.sign(nonce);
   });
   ipcMain.handle('app:get-version', event => isTrustedIpc(event) ? app.getVersion() : null);
+  ipcMain.handle('app:get-config', event => (
+    isTrustedIpc(event) ? { defaultServerUrl: (process.env.PRONTOFIX_SERVER_URL || '').trim() } : null
+  ));
+  ipcMain.handle('remote-input:status', event => (
+    isTrustedIpc(event) && remoteInput ? remoteInput.getStatus() : { available: false, enabled: false, backend: 'unsupported' }
+  ));
+  ipcMain.handle('remote-input:enable', async event => {
+    if (!isTrustedIpc(event)) throw new Error('UNTRUSTED_ORIGIN');
+    return remoteInput ? remoteInput.enable() : { ok: false, error: 'UNSUPPORTED' };
+  });
+  ipcMain.handle('remote-input:disable', event => {
+    if (!isTrustedIpc(event)) throw new Error('UNTRUSTED_ORIGIN');
+    return remoteInput ? remoteInput.disable('user_disabled') : { ok: true, enabled: false };
+  });
+  ipcMain.on('remote-input:inject', (event, payload) => {
+    if (isTrustedIpc(event) && remoteInput) remoteInput.inject(payload);
+  });
 }
 
 const hasLock = app.requestSingleInstanceLock();
@@ -132,6 +154,14 @@ if (!hasLock) {
   app.whenReady().then(async () => {
     try {
       identityStore = createIdentityStore(app);
+      remoteInput = createRemoteInputController({
+        getScreenSize: () => screen.getPrimaryDisplay().bounds,
+        onStateChange: state => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('remote-input:state', state);
+          }
+        }
+      });
       const bindHost = process.env.HOST || '127.0.0.1';
       runtime = await startServer({
         host: bindHost,
@@ -169,6 +199,7 @@ if (!hasLock) {
     event.preventDefault();
     quitting = true;
     try {
+      remoteInput?.disable('app_quit');
       if (runtime) await runtime.close();
     } finally {
       app.quit();

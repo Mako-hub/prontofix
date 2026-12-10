@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   getOrCreateIdentity,
@@ -8,15 +8,36 @@ import {
   hasCryptoSubtle
 } from './identity';
 
-const ICE_SERVERS = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' }
-  ]
-};
+const DEFAULT_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' }
+];
 const MAX_CHAT_LENGTH = 4000;
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const FILE_CHUNK_SIZE = 64 * 1024;
+
+export function normalizeServerUrl(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    const parsed = new URL(withScheme);
+    if (!['http:', 'https:'].includes(parsed.protocol)) return '';
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+function isLocalOrigin(origin) {
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(host);
+  } catch {
+    return true;
+  }
+}
 
 function makeId() {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
@@ -26,6 +47,7 @@ function makeId() {
 }
 
 export default function useRemoteSession({
+  serverUrl = '',
   password,
   permanentPassword,
   inputRoomId,
@@ -52,6 +74,15 @@ export default function useRemoteSession({
   const [transfers, setTransfers] = useState([]);
   const [remoteStreamVersion, setRemoteStreamVersion] = useState(0);
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
+  const [localControlSupported, setLocalControlSupported] = useState(false);
+  const [localControlBackend, setLocalControlBackend] = useState('unsupported');
+  const [hostControlEnabled, setHostControlEnabled] = useState(false);
+  const [hostControlPending, setHostControlPending] = useState(false);
+  const [controlRequestPending, setControlRequestPending] = useState(false);
+  const [remoteControlSupported, setRemoteControlSupported] = useState(false);
+  const [remoteControlGranted, setRemoteControlGranted] = useState(false);
+  const [remoteControlRequested, setRemoteControlRequested] = useState(false);
+  const [remoteControlActive, setRemoteControlActive] = useState(false);
 
   const socketRef = useRef(null);
   const localOsRef = useRef('');
@@ -71,7 +102,17 @@ export default function useRemoteSession({
   const incomingFileRef = useRef(null);
   const localVideoRef = useRef(null);
   const remoteVideoRef = useRef(null);
+  const localControlSupportedRef = useRef(false);
+  const localControlBackendRef = useRef('unsupported');
+  const hostControlEnabledRef = useRef(false);
+  const remoteControlGrantedRef = useRef(false);
+  const remoteControlActiveRef = useRef(false);
+  const iceServersRef = useRef(DEFAULT_ICE_SERVERS);
   const callbacksRef = useRef({ onHistory, onDisconnect, onSessionReset, setErrorMsg, t });
+
+  const resolvedServerUrl = normalizeServerUrl(serverUrl);
+  const activeServerOrigin = resolvedServerUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+  const isLocalOnly = isLocalOrigin(activeServerOrigin);
 
   useEffect(() => {
     callbacksRef.current = { onHistory, onDisconnect, onSessionReset, setErrorMsg, t };
@@ -84,6 +125,51 @@ export default function useRemoteSession({
   useEffect(() => { qualityRef.current = qualityMode; }, [qualityMode]);
   useEffect(() => { audioRef.current = audioEnabled; }, [audioEnabled]);
   useEffect(() => { transfersRef.current = transfers; }, [transfers]);
+  useEffect(() => { hostControlEnabledRef.current = hostControlEnabled; }, [hostControlEnabled]);
+  useEffect(() => { remoteControlGrantedRef.current = remoteControlGranted; }, [remoteControlGranted]);
+  useEffect(() => { remoteControlActiveRef.current = remoteControlActive; }, [remoteControlActive]);
+
+  useEffect(() => {
+    const api = window.prontofixDesktop?.remoteInput;
+    if (!api) return undefined;
+    let active = true;
+    api.status().then(status => {
+      if (!active || !status) return;
+      const supported = Boolean(status.available);
+      localControlSupportedRef.current = supported;
+      localControlBackendRef.current = status.backend || 'unsupported';
+      setLocalControlSupported(supported);
+      setLocalControlBackend(status.backend || 'unsupported');
+      hostControlEnabledRef.current = Boolean(status.enabled);
+      setHostControlEnabled(Boolean(status.enabled));
+    }).catch(() => {});
+    const unsubscribe = api.onStateChange?.(state => {
+      if (!active || !state) return;
+      const supported = Boolean(state.available);
+      const enabled = Boolean(state.enabled);
+      localControlSupportedRef.current = supported;
+      localControlBackendRef.current = state.backend || 'unsupported';
+      hostControlEnabledRef.current = enabled;
+      setLocalControlSupported(supported);
+      setLocalControlBackend(state.backend || 'unsupported');
+      setHostControlEnabled(enabled);
+      if (!enabled) setControlRequestPending(false);
+      if (modeRef.current === 'host') {
+        sendProtocolMessage({
+          type: 'control-status',
+          supported,
+          enabled,
+          backend: state.backend || 'unsupported'
+        });
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe?.();
+      api.disable?.().catch?.(() => {});
+    };
+  }, []);
+
   useEffect(() => () => {
     transfersRef.current.forEach(item => { if (item.url) URL.revokeObjectURL(item.url); });
   }, []);
@@ -99,7 +185,24 @@ export default function useRemoteSession({
     setError(translations[key] || fallback || translations.errorGeneric || code);
   }
 
+  function resetRemoteControlState() {
+    if (hostControlEnabledRef.current) {
+      window.prontofixDesktop?.remoteInput?.disable?.().catch?.(() => {});
+    }
+    hostControlEnabledRef.current = false;
+    remoteControlGrantedRef.current = false;
+    remoteControlActiveRef.current = false;
+    setHostControlEnabled(false);
+    setHostControlPending(false);
+    setControlRequestPending(false);
+    setRemoteControlSupported(false);
+    setRemoteControlGranted(false);
+    setRemoteControlRequested(false);
+    setRemoteControlActive(false);
+  }
+
   function closePeer() {
+    resetRemoteControlState();
     if (dataChannelRef.current) {
       try { dataChannelRef.current.close(); } catch {}
       dataChannelRef.current = null;
@@ -223,6 +326,53 @@ export default function useRemoteSession({
     if (message.type === 'file-error' && typeof message.id === 'string') {
       updateTransfer(message.id, { status: 'error' });
       sendingFileRef.current = false;
+      return;
+    }
+
+    if (message.type === 'control-status' && modeRef.current === 'viewer') {
+      const supported = Boolean(message.supported);
+      const enabled = Boolean(message.enabled);
+      setRemoteControlSupported(supported);
+      remoteControlGrantedRef.current = enabled;
+      setRemoteControlGranted(enabled);
+      setRemoteControlRequested(false);
+      remoteControlActiveRef.current = enabled;
+      setRemoteControlActive(enabled);
+      return;
+    }
+
+    if (message.type === 'control-denied' && modeRef.current === 'viewer') {
+      setRemoteControlRequested(false);
+      remoteControlGrantedRef.current = false;
+      setRemoteControlGranted(false);
+      remoteControlActiveRef.current = false;
+      setRemoteControlActive(false);
+      reportError('remoteControlDenied');
+      return;
+    }
+
+    if (message.type === 'control-request' && modeRef.current === 'host') {
+      if (!localControlSupportedRef.current) {
+        sendProtocolMessage({ type: 'control-status', supported: false, enabled: false });
+        return;
+      }
+      if (hostControlEnabledRef.current) {
+        sendProtocolMessage({
+          type: 'control-status',
+          supported: true,
+          enabled: true,
+          backend: localControlBackendRef.current
+        });
+        return;
+      }
+      setControlRequestPending(true);
+      return;
+    }
+
+    if (message.type === 'input' && modeRef.current === 'host') {
+      if (hostControlEnabledRef.current) {
+        window.prontofixDesktop?.remoteInput?.inject?.(message);
+      }
     }
   }
 
@@ -231,12 +381,24 @@ export default function useRemoteSession({
     channel.binaryType = 'arraybuffer';
     channel.bufferedAmountLowThreshold = 1024 * 1024;
     channel.onopen = () => {
-      if (operationRef.current === generation && dataChannelRef.current === channel) setDataChannelOpen(true);
+      if (operationRef.current === generation && dataChannelRef.current === channel) {
+        setDataChannelOpen(true);
+        if (modeRef.current === 'host') {
+          sendProtocolMessage({
+            type: 'control-status',
+            supported: localControlSupportedRef.current,
+            enabled: hostControlEnabledRef.current,
+            backend: localControlBackendRef.current
+          });
+        }
+      }
     };
     channel.onclose = () => {
       if (dataChannelRef.current === channel) {
         dataChannelRef.current = null;
         setDataChannelOpen(false);
+        remoteControlActiveRef.current = false;
+        setRemoteControlActive(false);
       }
     };
     channel.onerror = () => setDataChannelOpen(false);
@@ -270,7 +432,7 @@ export default function useRemoteSession({
     if (peerRef.current?.pc) {
       try { peerRef.current.pc.close(); } catch {}
     }
-    const pc = new RTCPeerConnection(ICE_SERVERS);
+    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current || DEFAULT_ICE_SERVERS });
     const peer = {
       pc,
       targetId,
@@ -312,7 +474,7 @@ export default function useRemoteSession({
     return peer;
   }
 
-  async function startBroadcastingScreen(viewerId) {
+  async function startBroadcastingScreen(viewerId, autoEnableControl = false) {
     if (capturePendingRef.current || modeRef.current !== 'host') return;
     capturePendingRef.current = true;
     const generation = ++operationRef.current;
@@ -345,6 +507,9 @@ export default function useRemoteSession({
       await peer.pc.setLocalDescription(offer);
       if (operationRef.current !== generation || peerRef.current !== peer) return;
       socketRef.current?.emit('offer', { target: viewerId, sdp: offer });
+      if (autoEnableControl && localControlSupportedRef.current) {
+        enableHostControl();
+      }
     } catch (error) {
       if (operationRef.current !== generation) return;
       console.error('Screen share error:', error);
@@ -356,7 +521,29 @@ export default function useRemoteSession({
   }
 
   useEffect(() => {
-    const s = io();
+    let disposed = false;
+    setSocketConnected(false);
+    setIsPermanentId(false);
+    const targetUrl = resolvedServerUrl || undefined;
+    const iceBase = resolvedServerUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+
+    if (iceBase) {
+      fetch(`${iceBase}/api/ice-config`, { cache: 'no-store' })
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+          if (!disposed && Array.isArray(data?.iceServers) && data.iceServers.length > 0) {
+            iceServersRef.current = data.iceServers;
+          }
+        })
+        .catch(() => {
+          if (!disposed) iceServersRef.current = DEFAULT_ICE_SERVERS;
+        });
+    }
+
+    const s = io(targetUrl, {
+      transports: ['websocket', 'polling'],
+      forceNew: true
+    });
     socketRef.current = s;
     setSocket(s);
     setRoomId(generateRandomDeviceId());
@@ -385,7 +572,18 @@ export default function useRemoteSession({
       }
     };
 
-    s.on('connect', () => setSocketConnected(true));
+    s.on('connect', () => {
+      if (!disposed) {
+        setSocketConnected(true);
+        setErrorMsg('');
+      }
+    });
+    s.on('connect_error', () => {
+      if (!disposed) {
+        setSocketConnected(false);
+        reportError('serverUnreachable');
+      }
+    });
     s.on('auth-challenge', ({ nonce }) => registerIdentity(nonce));
     s.on('assign-room-id', ({ roomId: assigned }) => {
       if (typeof assigned === 'string' && /^\d{9}$/.test(assigned)) {
@@ -478,6 +676,7 @@ export default function useRemoteSession({
       reportError(payload.code || 'sessionEnded');
     });
     s.on('disconnect', () => {
+      if (disposed) return;
       setSocketConnected(false);
       setIsPermanentId(false);
       setPendingViewerId(null);
@@ -492,12 +691,14 @@ export default function useRemoteSession({
     });
 
     return () => {
+      disposed = true;
       operationRef.current += 1;
       closePeer();
+      s.removeAllListeners();
       s.disconnect();
       socketRef.current = null;
     };
-  }, []);
+  }, [resolvedServerUrl]);
 
   useEffect(() => {
     if (remoteVideoRef.current && remoteStreamRef.current) {
@@ -528,8 +729,8 @@ export default function useRemoteSession({
     socketRef.current.emit('viewer-join', { requestId: String(operation), roomId: cleanId, password: inputPassword });
   }
 
-  function acceptViewer() {
-    if (pendingViewerId) startBroadcastingScreen(pendingViewerId);
+  function acceptViewer(autoEnableControl = false) {
+    if (pendingViewerId) startBroadcastingScreen(pendingViewerId, autoEnableControl);
   }
 
   function rejectViewer() {
@@ -537,6 +738,107 @@ export default function useRemoteSession({
     activePeerRef.current = null;
     setPendingViewerId(null);
   }
+
+  async function enableHostControl() {
+    const api = window.prontofixDesktop?.remoteInput;
+    if (!api || !localControlSupportedRef.current) {
+      reportError('remoteControlUnsupported');
+      return false;
+    }
+    setHostControlPending(true);
+    setControlRequestPending(false);
+    try {
+      const res = await api.enable();
+      if (res?.ok) {
+        hostControlEnabledRef.current = true;
+        setHostControlEnabled(true);
+        sendProtocolMessage({
+          type: 'control-status',
+          supported: true,
+          enabled: true,
+          backend: res.backend || localControlBackendRef.current
+        });
+        return true;
+      }
+      hostControlEnabledRef.current = false;
+      setHostControlEnabled(false);
+      sendProtocolMessage({
+        type: 'control-denied',
+        reason: res?.error || 'failed'
+      });
+      if (res?.error !== 'USER_CANCELLED') {
+        reportError('remoteControlEnableFailed', res?.error);
+      }
+      return false;
+    } catch (error) {
+      hostControlEnabledRef.current = false;
+      setHostControlEnabled(false);
+      reportError('remoteControlEnableFailed', error?.message);
+      return false;
+    } finally {
+      setHostControlPending(false);
+    }
+  }
+
+  async function disableHostControl() {
+    setControlRequestPending(false);
+    setHostControlPending(false);
+    hostControlEnabledRef.current = false;
+    setHostControlEnabled(false);
+    try {
+      await window.prontofixDesktop?.remoteInput?.disable?.();
+    } catch {}
+    sendProtocolMessage({
+      type: 'control-status',
+      supported: localControlSupportedRef.current,
+      enabled: false,
+      backend: localControlBackendRef.current
+    });
+  }
+
+  function rejectControlRequest() {
+    setControlRequestPending(false);
+    sendProtocolMessage({ type: 'control-denied', reason: 'host_rejected' });
+  }
+
+  function toggleRemoteControl() {
+    if (modeRef.current !== 'viewer' || !dataChannelRef.current || dataChannelRef.current.readyState !== 'open') {
+      reportError('channelNotReady');
+      return;
+    }
+    if (!remoteControlSupported) {
+      reportError('remoteControlHostDesktopRequired');
+      return;
+    }
+    if (remoteControlActiveRef.current) {
+      sendProtocolMessage({ type: 'input', kind: 'release' });
+      remoteControlActiveRef.current = false;
+      setRemoteControlActive(false);
+      return;
+    }
+    if (remoteControlGrantedRef.current) {
+      remoteControlActiveRef.current = true;
+      setRemoteControlActive(true);
+      return;
+    }
+    setRemoteControlRequested(true);
+    sendProtocolMessage({ type: 'control-request' });
+  }
+
+  const sendRemoteInput = useCallback(inputEvent => {
+    if (
+      modeRef.current !== 'viewer'
+      || !remoteControlActiveRef.current
+      || !remoteControlGrantedRef.current
+      || !inputEvent
+    ) {
+      return false;
+    }
+    const channel = dataChannelRef.current;
+    if (!channel || channel.readyState !== 'open') return false;
+    channel.send(JSON.stringify({ type: 'input', ...inputEvent }));
+    return true;
+  }, []);
 
   async function regenerateDeviceId() {
     if (!hasCryptoSubtle() || !socketRef.current) return false;
@@ -629,6 +931,8 @@ export default function useRemoteSession({
   return {
     socket,
     socketConnected,
+    activeServerOrigin,
+    isLocalOnly,
     mode,
     roomId,
     isPermanentId,
@@ -640,6 +944,15 @@ export default function useRemoteSession({
     messages,
     transfers,
     playbackBlocked,
+    localControlSupported,
+    localControlBackend,
+    hostControlEnabled,
+    hostControlPending,
+    controlRequestPending,
+    remoteControlSupported,
+    remoteControlGranted,
+    remoteControlRequested,
+    remoteControlActive,
     localVideoRef,
     remoteVideoRef,
     hostSession,
@@ -647,6 +960,11 @@ export default function useRemoteSession({
     resetSession,
     acceptViewer,
     rejectViewer,
+    enableHostControl,
+    disableHostControl,
+    rejectControlRequest,
+    toggleRemoteControl,
+    sendRemoteInput,
     regenerateDeviceId,
     sendChat,
     sendFile,
