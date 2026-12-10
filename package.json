@@ -1,6 +1,6 @@
 {
   "name": "prontofix",
-  "version": "1.0.2",
+  "version": "1.0.1",
   "description": "Professional cross-platform remote desktop and collaboration suite",
   "author": "Mako Luciano",
   "main": "electron/main.js",
