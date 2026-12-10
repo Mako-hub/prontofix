@@ -104,7 +104,7 @@ export default function App() {
   const [serverUrl, setServerUrl] = useState(initialPreferences.current.serverUrl);
   const [serverUrlDraft, setServerUrlDraft] = useState(initialPreferences.current.serverUrl);
   const [serverTestState, setServerTestState] = useState({ status: 'idle', message: '' });
-  const [appVersion, setAppVersion] = useState('1.0.1');
+  const [appVersion, setAppVersion] = useState('1.0.2');
   const contactsRef = useRef(contacts);
   const recentsRef = useRef(recents);
   const trashRef = useRef(trash);
