@@ -40,28 +40,15 @@ function loadPreferences() {
   }
 }
 
-function ProntoFixMark({ className = 'w-10 h-10', idPrefix = 'hdr' }) {
+function ProntoFixMark({ className = 'w-10 h-10', variant = 'mark' }) {
+  const src = variant === 'full' ? '/logo-full.png' : '/logo-mark.png';
   return (
-    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" className={className} aria-hidden="true">
-      <defs>
-        <linearGradient id={`${idPrefix}-bg`} x1="0" y1="0" x2="0.35" y2="1">
-          <stop offset="0%" stopColor="#151c2c" />
-          <stop offset="100%" stopColor="#080c14" />
-        </linearGradient>
-        <linearGradient id={`${idPrefix}-amber`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stopColor="#fbbf24" />
-          <stop offset="55%" stopColor="#f59e0b" />
-          <stop offset="100%" stopColor="#d97706" />
-        </linearGradient>
-      </defs>
-      <rect x="20" y="20" width="472" height="472" rx="112" fill={`url(#${idPrefix}-bg)`} />
-      <rect x="23" y="23" width="466" height="466" rx="109" fill="none" stroke="#28354d" strokeWidth="8" />
-      <path
-        d="M 156 120 L 292 120 A 88 88 0 0 1 292 296 L 248 296 Q 236 296 236 284 L 236 248 Q 236 236 248 236 L 290 236 A 28 28 0 0 0 290 180 L 214 180 Q 206 180 206 188 L 206 378 Q 206 392 192 392 L 156 392 Q 142 392 142 378 L 142 134 Q 142 120 156 120 Z"
-        fill={`url(#${idPrefix}-amber)`}
-      />
-      <rect x="236" y="338" width="136" height="54" rx="13" fill="#f8fafc" />
-    </svg>
+    <img
+      src={src}
+      alt="MakoTech.ch"
+      draggable={false}
+      className={`${className} object-contain select-none`}
+    />
   );
 }
 
@@ -526,7 +513,7 @@ export default function App() {
       <header className="border-b border-slate-800/80 bg-slate-900/40 backdrop-blur-md sticky top-0 z-50 px-8 py-4 flex items-center justify-between">
         <div className="flex items-center space-x-3 cursor-pointer group" onClick={resetSession}>
           <div className="w-10 h-10 rounded-xl shadow-lg shadow-amber-500/15 group-hover:scale-105 transition-transform">
-            <ProntoFixMark className="w-10 h-10" idPrefix="hdr" />
+            <ProntoFixMark className="w-10 h-10 rounded-xl" />
           </div>
           <div>
             <div className="flex items-center space-x-2">
@@ -906,7 +893,7 @@ export default function App() {
       {aboutOpen && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-4" role="dialog" aria-modal="true" aria-label={t.aboutTitle}>
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-8 max-w-sm w-full shadow-2xl text-center">
-            <div className="w-16 h-16 mx-auto mb-4 drop-shadow-lg"><ProntoFixMark className="w-16 h-16" idPrefix="about" /></div>
+            <div className="w-36 mx-auto mb-4 drop-shadow-lg"><ProntoFixMark className="w-36 h-auto rounded-2xl" variant="full" /></div>
             <h3 className="text-xl font-black text-white mb-1">ProntoFix</h3>
             <p className="text-xs font-mono text-amber-400 mb-4">v{appVersion}</p>
             <p className="text-xs text-slate-300 leading-relaxed mb-6">{t.aboutDesc}</p>
