@@ -5,13 +5,54 @@ const { createIdentityStore } = require('./identity-store.js');
 const { createRemoteInputController } = require('./remote-input.js');
 
 const ALLOWED_PERMISSIONS = new Set(['media', 'display-capture', 'clipboard-sanitized-write']);
-const ALLOWED_EXTERNAL_HOSTS = new Set(['makotech.ch', 'www.makotech.ch']);
+const ALLOWED_EXTERNAL_HOSTS = new Set(['makotech.ch', 'www.makotech.ch', 'ticketsfix.makotech.ch']);
 let mainWindow = null;
 let runtime = null;
 let appOrigin = '';
 let identityStore = null;
 let remoteInput = null;
 let quitting = false;
+let pendingDeepLink = null;
+
+function parseDeepLink(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.toLowerCase().startsWith('prontofix://')) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'prontofix:') return null;
+    // Soporta prontofix://connect/123456789?ticket=TCK-00001 y prontofix://123456789
+    const host = (parsed.hostname || '').toLowerCase();
+    const segments = parsed.pathname.split('/').filter(Boolean);
+    const rawId = host === 'connect' ? (segments[0] || parsed.searchParams.get('id') || '') : host;
+    const digits = rawId.replace(/\D/g, '');
+    if (digits.length !== 9) return null;
+    const rawTicket = (parsed.searchParams.get('ticket') || '').trim();
+    const ticket = /^[A-Za-z0-9_-]{1,32}$/.test(rawTicket) ? rawTicket : '';
+    return { roomId: digits, ticket };
+  } catch {
+    return null;
+  }
+}
+
+function extractDeepLinkFromArgv(argv) {
+  if (!Array.isArray(argv)) return null;
+  for (const arg of argv) {
+    const parsed = parseDeepLink(arg);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+function dispatchDeepLink(link) {
+  if (!link) return;
+  pendingDeepLink = link;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    if (!mainWindow.webContents.isLoading()) {
+      mainWindow.webContents.send('app:deep-link', link);
+    }
+  }
+}
 
 function isAppOrigin(rawUrl) {
   try {
@@ -124,6 +165,12 @@ function registerIpcHandlers() {
   ipcMain.handle('app:get-config', event => (
     isTrustedIpc(event) ? { defaultServerUrl: (process.env.PRONTOFIX_SERVER_URL || '').trim() } : null
   ));
+  ipcMain.handle('app:consume-deep-link', event => {
+    if (!isTrustedIpc(event)) return null;
+    const link = pendingDeepLink;
+    pendingDeepLink = null;
+    return link;
+  });
   ipcMain.handle('remote-input:status', event => (
     isTrustedIpc(event) && remoteInput ? remoteInput.getStatus() : { available: false, enabled: false, backend: 'unsupported' }
   ));
@@ -140,19 +187,36 @@ function registerIpcHandlers() {
   });
 }
 
+const initialDeepLink = extractDeepLinkFromArgv(process.argv);
+if (initialDeepLink) pendingDeepLink = initialDeepLink;
+
 const hasLock = app.requestSingleInstanceLock();
 if (!hasLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
+    const incoming = extractDeepLinkFromArgv(argv);
+    if (incoming) {
+      dispatchDeepLink(incoming);
+      return;
+    }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
   });
 
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    const incoming = parseDeepLink(url);
+    if (incoming) dispatchDeepLink(incoming);
+  });
+
   app.whenReady().then(async () => {
     try {
+      if (app.isPackaged) {
+        app.setAsDefaultProtocolClient('prontofix');
+      }
       identityStore = createIdentityStore(app);
       remoteInput = createRemoteInputController({
         getScreenSize: () => screen.getPrimaryDisplay().bounds,

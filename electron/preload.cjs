@@ -9,7 +9,14 @@ contextBridge.exposeInMainWorld('prontofixDesktop', {
   },
   app: {
     getVersion: () => ipcRenderer.invoke('app:get-version'),
-    getConfig: () => ipcRenderer.invoke('app:get-config')
+    getConfig: () => ipcRenderer.invoke('app:get-config'),
+    consumeDeepLink: () => ipcRenderer.invoke('app:consume-deep-link'),
+    onDeepLink: callback => {
+      if (typeof callback !== 'function') return () => {};
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('app:deep-link', listener);
+      return () => ipcRenderer.removeListener('app:deep-link', listener);
+    }
   },
   remoteInput: {
     status: () => ipcRenderer.invoke('remote-input:status'),

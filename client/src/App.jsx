@@ -118,6 +118,7 @@ export default function App() {
   const [serverUrlDraft, setServerUrlDraft] = useState(initialPreferences.current.serverUrl);
   const [serverTestState, setServerTestState] = useState({ status: 'idle', message: '' });
   const [appVersion, setAppVersion] = useState('1.0.1');
+  const [linkedTicket, setLinkedTicket] = useState('');
   const contactsRef = useRef(contacts);
   const recentsRef = useRef(recents);
   const trashRef = useRef(trash);
@@ -143,9 +144,37 @@ export default function App() {
   }, [language, qualityMode, audioEnabled, serverUrl, activeLang]);
 
   useEffect(() => {
+    const applyDeepLink = payload => {
+      if (!payload || !/^\d{9}$/.test(payload.roomId || '')) return;
+      const formatted = `${payload.roomId.slice(0, 3)} ${payload.roomId.slice(3, 6)} ${payload.roomId.slice(6)}`;
+      setInputRoomId(formatted);
+      setLinkedTicket(payload.ticket || '');
+      setContactsOpen(false);
+      setSettingsOpen(false);
+      setAboutOpen(false);
+      setErrorMsg('');
+    };
+
     window.prontofixDesktop?.app?.getVersion().then(version => {
       if (version) setAppVersion(version);
     }).catch(() => {});
+    window.prontofixDesktop?.app?.consumeDeepLink?.().then(applyDeepLink).catch(() => {});
+    const unsubscribeDeepLink = window.prontofixDesktop?.app?.onDeepLink?.(applyDeepLink);
+
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const qConnect = (params.get('connect') || '').replace(/\D/g, '');
+      const qTicket = (params.get('ticket') || '').trim();
+      if (qConnect.length === 9) {
+        applyDeepLink({
+          roomId: qConnect,
+          ticket: /^[A-Za-z0-9_-]{1,32}$/.test(qTicket) ? qTicket : ''
+        });
+      }
+    } catch {
+      /* ignore */
+    }
+
     if (!initialPreferences.current.hasSavedServerUrl) {
       window.prontofixDesktop?.app?.getConfig?.().then(cfg => {
         const envUrl = normalizeServerUrl(cfg?.defaultServerUrl || '');
@@ -155,7 +184,10 @@ export default function App() {
         }
       }).catch(() => {});
     }
-    return () => clearTimeout(copyTimerRef.current);
+    return () => {
+      clearTimeout(copyTimerRef.current);
+      if (typeof unsubscribeDeepLink === 'function') unsubscribeDeepLink();
+    };
   }, []);
 
   const commitContacts = useCallback(next => {
@@ -586,6 +618,12 @@ export default function App() {
                   <div><h2 className="text-lg font-bold text-white">{t.connectTitle}</h2><p className="text-xs text-slate-400">{t.connectDesc}</p></div>
                 </div>
                 <div className="space-y-4">
+                  {linkedTicket && (
+                    <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
+                      <span className="font-mono font-bold text-amber-300 tracking-wider">TicketsFix · {linkedTicket}</span>
+                      <button type="button" onClick={() => setLinkedTicket('')} className="text-slate-400 hover:text-white text-[11px] font-mono">✕</button>
+                    </div>
+                  )}
                   <div>
                     <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-2">{t.codeLabel}</label>
                     <input type="text" inputMode="numeric" maxLength={11} placeholder={t.codePlaceholder} value={inputRoomId} onChange={e => setInputRoomId(e.target.value.replace(/[^\d\s]/g, ''))} onKeyDown={e => { if (e.key === 'Enter') connectToSession(); }} className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3.5 font-mono text-lg font-bold text-amber-400 placeholder-slate-600 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 transition-all shadow-inner" />

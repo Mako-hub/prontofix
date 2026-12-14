@@ -27,6 +27,14 @@
   "build": {
     "appId": "com.prontofix.app",
     "productName": "ProntoFix",
+    "protocols": [
+      {
+        "name": "ProntoFix Remote Support",
+        "schemes": [
+          "prontofix"
+        ]
+      }
+    ],
     "directories": {
       "output": "release"
     },
