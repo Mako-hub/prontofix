@@ -2,7 +2,7 @@
   "name": "prontofix",
   "version": "1.0.1",
   "description": "Professional cross-platform remote desktop and collaboration suite",
-  "author": "Mako Luciano",
+  "author": "MakoTech",
   "main": "electron/main.js",
   "scripts": {
     "start": "node server/index.js",

@@ -949,7 +949,7 @@ export default function App() {
             <p className="text-xs font-mono text-amber-400 mb-4">v{appVersion}</p>
             <p className="text-xs text-slate-300 leading-relaxed mb-6">{t.aboutDesc}</p>
             <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 mb-6 text-left space-y-2 text-xs">
-              <div className="flex justify-between"><span className="text-slate-400">{t.authorLabel}</span><span className="font-bold text-white">Mako Luciano</span></div>
+              <div className="flex justify-between"><span className="text-slate-400">{t.authorLabel}</span><span className="font-bold text-white">MakoTech</span></div>
               <div className="flex justify-between"><span className="text-slate-400">{t.websiteLabel}</span><a href="https://makotech.ch" target="_blank" rel="noopener noreferrer" className="font-bold text-amber-400 hover:underline">makotech.ch</a></div>
               <div className="flex justify-between"><span className="text-slate-400">{t.securityLabel}</span><span className="font-bold text-emerald-400">{t.securityWebRTC}</span></div>
             </div>

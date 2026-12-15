@@ -2,7 +2,7 @@
 
 Aplicación de asistencia remota de escritorio multiplataforma con identidad propia, señalización autenticada y transmisión **WebRTC P2P** cifrada.
 
-Desarrollada por **Mako Luciano** — [makotech.ch](https://makotech.ch)
+Desarrollada por [makotech.ch](https://makotech.ch)
 
 ---
 

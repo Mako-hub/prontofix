@@ -3028,7 +3028,7 @@ Tool: read
 **Output:**
 ```
 <file>
-00415|     footerAuthor: "Erstellt von Mako Luciano (makotech.ch)",
+00415|     footerAuthor: "Erstellt von makotech.ch (makotech.ch)",
 00416|     copyFailed: "Der Code konnte nicht kopiert werden.",
 00417|     clearPermanentPin: "Permanenten PIN löschen",
 00418|     clearPermanentPinConfirm: "Permanenten PIN dieses Geräts löschen?",
@@ -3082,7 +3082,7 @@ Tool: read
 ```
 <file>
 00555|     securityWebRTC: "WebRTC crittografato",
-00556|     footerAuthor: "Creato da Mako Luciano (makotech.ch)",
+00556|     footerAuthor: "Creato da makotech.ch (makotech.ch)",
 00557|     copyFailed: "Impossibile copiare il codice.",
 00558|     clearPermanentPin: "Elimina PIN permanente",
 00559|     clearPermanentPinConfirm: "Eliminare il PIN permanente di questo dispositivo?",
