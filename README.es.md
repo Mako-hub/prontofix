@@ -8,6 +8,14 @@ Desarrollada por [makotech.ch](https://makotech.ch)
 
 ---
 
+## Capturas
+
+| Conexión remota y deep-link TicketsFix | Libreta de Contactos local |
+| --- | --- |
+| ![ProntoFix Inicio](docs/screenshots/home.png) | ![ProntoFix Contactos](docs/screenshots/contacts.png) |
+
+---
+
 ## Características principales
 
 - **Compartir pantalla WebRTC P2P:** transmisión de pantalla/ventana en tiempo real con selección explícita de fuente y autorización manual del Host (*Aceptar y compartir / Rechazar*) antes de transmitir.

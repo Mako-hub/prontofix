@@ -8,6 +8,14 @@ Developed by [makotech.ch](https://makotech.ch)
 
 ---
 
+## Screenshots
+
+| Remote connection & TicketsFix deep-link | Local Address Book |
+| --- | --- |
+| ![ProntoFix Home](docs/screenshots/home.png) | ![ProntoFix Contacts](docs/screenshots/contacts.png) |
+
+---
+
 ## Key features
 
 - **WebRTC P2P screen sharing:** real-time screen/window streaming with explicit source selection and manual Host approval (*Accept & share / Reject*) before any transmission starts.

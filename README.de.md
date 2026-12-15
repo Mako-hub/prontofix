@@ -8,6 +8,14 @@ Entwickelt von [makotech.ch](https://makotech.ch)
 
 ---
 
+## Screenshots
+
+| Fernverbindung & TicketsFix-Deep-Link | Lokales Adressbuch |
+| --- | --- |
+| ![ProntoFix Start](docs/screenshots/home.png) | ![ProntoFix Kontakte](docs/screenshots/contacts.png) |
+
+---
+
 ## Hauptfunktionen
 
 - **WebRTC-P2P-Bildschirmfreigabe:** Echtzeit-Übertragung von Bildschirm/Fenster mit expliziter Quellenauswahl und manueller Host-Freigabe (*Akzeptieren & teilen / Ablehnen*) vor dem Start.

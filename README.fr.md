@@ -8,6 +8,14 @@ Développée par [makotech.ch](https://makotech.ch)
 
 ---
 
+## Captures d'écran
+
+| Connexion distante & deep-link TicketsFix | Carnet de contacts local |
+| --- | --- |
+| ![ProntoFix Accueil](docs/screenshots/home.png) | ![ProntoFix Contacts](docs/screenshots/contacts.png) |
+
+---
+
 ## Fonctionnalités principales
 
 - **Partage d'écran WebRTC P2P :** diffusion écran/fenêtre en temps réel avec sélection explicite de la source et validation manuelle par l'Hôte (*Accepter et partager / Refuser*).

@@ -8,6 +8,14 @@ Sviluppata da [makotech.ch](https://makotech.ch)
 
 ---
 
+## Schermate
+
+| Connessione remota e deep-link TicketsFix | Rubrica contatti locale |
+| --- | --- |
+| ![ProntoFix Home](docs/screenshots/home.png) | ![ProntoFix Contatti](docs/screenshots/contacts.png) |
+
+---
+
 ## Funzionalità principali
 
 - **Condivisione schermo WebRTC P2P:** streaming schermo/finestra in tempo reale con selezione esplicita della sorgente e approvazione manuale dell'Host (*Accetta e condividi / Rifiuta*) prima di trasmettere.
