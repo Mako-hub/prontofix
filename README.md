@@ -143,4 +143,4 @@ ProntoFix/
 
 ## Autor
 
-**Mako Luciano** — [https://makotech.ch](https://makotech.ch)
+— [https://makotech.ch](https://makotech.ch)
