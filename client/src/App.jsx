@@ -8,6 +8,7 @@ import {
 import { translations } from './translations';
 import { hasCryptoSubtle } from './identity';
 import {
+  formatDeviceId,
   loadContacts, saveContacts, loadRecents, saveRecents,
   loadTrash, saveTrash, upsertUsedContact
 } from './contacts';
