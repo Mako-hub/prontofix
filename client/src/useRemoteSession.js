@@ -105,6 +105,7 @@ export default function useRemoteSession({
   const localControlSupportedRef = useRef(false);
   const localControlBackendRef = useRef('unsupported');
   const hostControlEnabledRef = useRef(false);
+  const controlActivationRef = useRef(0);
   const remoteControlGrantedRef = useRef(false);
   const remoteControlActiveRef = useRef(false);
   const iceServersRef = useRef(DEFAULT_ICE_SERVERS);
@@ -186,9 +187,9 @@ export default function useRemoteSession({
   }
 
   function resetRemoteControlState() {
-    if (hostControlEnabledRef.current) {
-      window.prontofixDesktop?.remoteInput?.disable?.().catch?.(() => {});
-    }
+    // Always disable: a native activation may still be pending and not yet flagged as enabled.
+    controlActivationRef.current += 1;
+    window.prontofixDesktop?.remoteInput?.disable?.().catch?.(() => {});
     hostControlEnabledRef.current = false;
     remoteControlGrantedRef.current = false;
     remoteControlActiveRef.current = false;
@@ -747,10 +748,13 @@ export default function useRemoteSession({
       reportError('remoteControlUnsupported');
       return false;
     }
+    const activation = ++controlActivationRef.current;
+    const isStale = () => controlActivationRef.current !== activation;
     setHostControlPending(true);
     setControlRequestPending(false);
     try {
       const res = await api.enable();
+      if (isStale()) return false;
       if (res?.ok) {
         hostControlEnabledRef.current = true;
         setHostControlEnabled(true);
@@ -773,16 +777,18 @@ export default function useRemoteSession({
       }
       return false;
     } catch (error) {
+      if (isStale()) return false;
       hostControlEnabledRef.current = false;
       setHostControlEnabled(false);
       reportError('remoteControlEnableFailed', error?.message);
       return false;
     } finally {
-      setHostControlPending(false);
+      if (!isStale()) setHostControlPending(false);
     }
   }
 
   async function disableHostControl() {
+    controlActivationRef.current += 1;
     setControlRequestPending(false);
     setHostControlPending(false);
     hostControlEnabledRef.current = false;
