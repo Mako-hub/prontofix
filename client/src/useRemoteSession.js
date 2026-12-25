@@ -202,7 +202,7 @@ export default function useRemoteSession({
     setRemoteControlActive(false);
   }
 
-  function closePeer() {
+  function closePeer({ keepReceivedFiles = false } = {}) {
     resetRemoteControlState();
     if (dataChannelRef.current) {
       try { dataChannelRef.current.close(); } catch {}
@@ -223,6 +223,11 @@ export default function useRemoteSession({
     sendingFileRef.current = false;
     setDataChannelOpen(false);
     setRtcState('idle');
+    if (keepReceivedFiles) {
+      // Only completed received files have a URL, so nothing needs to be revoked here.
+      setTransfers(previous => previous.filter(item => item.url));
+      return;
+    }
     transfersRef.current.forEach(item => { if (item.url) URL.revokeObjectURL(item.url); });
     transfersRef.current = [];
     setTransfers([]);
@@ -481,6 +486,7 @@ export default function useRemoteSession({
     const generation = ++operationRef.current;
     activePeerRef.current = viewerId;
     setPendingViewerId(null);
+    setMessages([]);
     setRtcState('capturing');
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -639,7 +645,7 @@ export default function useRemoteSession({
       operationRef.current += 1;
       activePeerRef.current = null;
       setPendingViewerId(null);
-      closePeer();
+      closePeer({ keepReceivedFiles: true });
     });
     s.on('offer', async ({ sender, sdp }) => {
       if (modeRef.current !== 'viewer' || sender !== activePeerRef.current || !sdp || sdp.type !== 'offer') return;

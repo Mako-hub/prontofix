@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
@@ -181,4 +182,87 @@ test('remote control is enabled when the viewer is still connected', async t => 
 
   assert.equal(await activation, true);
   assert.equal((await render()).hostControlEnabled, true);
+});
+
+class FakePeerConnection {
+  createDataChannel() {
+    this.channel = { readyState: 'open', send() {}, close() {} };
+    FakePeerConnection.last = this;
+    return this.channel;
+  }
+  addTrack() {}
+  async createOffer() { return { type: 'offer', sdp: 'test' }; }
+  async setLocalDescription() {}
+  close() {}
+}
+
+function stubScreenCapture(t) {
+  const track = { stop() {} };
+  globalThis.RTCPeerConnection = FakePeerConnection;
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getDisplayMedia: async () => ({ getTracks: () => [track], getVideoTracks: () => [track] }) }
+  });
+  t.after(() => {
+    delete globalThis.RTCPeerConnection;
+    delete navigator.mediaDevices;
+  });
+}
+
+async function connectViewer({ render, handlers }, viewerId) {
+  handlers.get('viewer-connected')({ viewerId });
+  (await render()).acceptViewer();
+  await render();
+  const { channel } = FakePeerConnection.last;
+  channel.onopen();
+  await render();
+  return {
+    send: message => channel.onmessage({ data: JSON.stringify(message) }),
+    sendBytes: bytes => channel.onmessage({ data: bytes.buffer })
+  };
+}
+
+function sendFile(viewer, id) {
+  viewer.send({ type: 'file-meta', id, name: `${id}.txt`, mime: 'text/plain', size: 3 });
+  viewer.sendBytes(new Uint8Array([97, 98, 99]));
+  viewer.send({ type: 'file-end', id });
+}
+
+test('received files stay downloadable after the viewer leaves and until the host ends the session', async t => {
+  stubScreenCapture(t);
+  const host = await startHost(t);
+  const viewer = await connectViewer(host, 'viewer-1');
+  sendFile(viewer, 'done');
+  viewer.send({ type: 'file-meta', id: 'partial', name: 'partial.txt', size: 10 });
+
+  // No render in between: the file may complete right before the viewer leaves.
+  host.handlers.get('viewer-disconnected')({ viewerId: 'viewer-1' });
+  const waiting = await host.render();
+  assert.deepEqual(waiting.transfers.map(item => item.id), ['done']);
+  const { url } = waiting.transfers[0];
+  assert.equal(await resolveObjectURL(url).text(), 'abc');
+
+  await connectViewer(host, 'viewer-2');
+  assert.deepEqual((await host.render()).transfers.map(item => item.id), ['done']);
+
+  (await host.render()).resetSession();
+  assert.deepEqual((await host.render()).transfers, []);
+  assert.equal(resolveObjectURL(url), undefined, 'ending the session must release the file');
+});
+
+test('chat is cleared when another viewer is accepted, not when the previous one leaves', async t => {
+  stubScreenCapture(t);
+  const host = await startHost(t);
+  const viewer = await connectViewer(host, 'viewer-1');
+  viewer.send({ type: 'chat', id: 'm1', text: 'hola' });
+
+  host.handlers.get('viewer-disconnected')({ viewerId: 'viewer-1' });
+  assert.equal((await host.render()).messages.length, 1);
+  host.handlers.get('viewer-connected')({ viewerId: 'viewer-2' });
+  assert.equal((await host.render()).messages.length, 1);
+
+  const next = await connectViewer(host, 'viewer-2');
+  assert.deepEqual((await host.render()).messages, []);
+  next.send({ type: 'chat', id: 'm2', text: 'soy otro' });
+  assert.deepEqual((await host.render()).messages.map(item => item.text), ['soy otro']);
 });
