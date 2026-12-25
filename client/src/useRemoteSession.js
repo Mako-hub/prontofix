@@ -529,8 +529,16 @@ export default function useRemoteSession({
     } catch (error) {
       if (operationRef.current !== generation) return;
       console.error('Screen share error:', error);
-      resetSession();
-      reportError('captureFailed', error.message);
+      const cancelled = error?.name === 'NotAllowedError' || error?.name === 'AbortError';
+      closePeer({ keepReceivedFiles: true });
+      setPendingViewerId(viewerId);
+      activePeerRef.current = null;
+      setRtcState('idle');
+      if (cancelled) {
+        reportError('captureCancelled');
+      } else {
+        reportError('captureFailed', error.message);
+      }
     } finally {
       capturePendingRef.current = false;
     }
