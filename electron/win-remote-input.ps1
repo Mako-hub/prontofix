@@ -51,6 +51,7 @@ public static class ProntoFixWinInput {
     const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
     const uint MOUSEEVENTF_WHEEL = 0x0800;
     const uint MOUSEEVENTF_HWHEEL = 0x1000;
+    const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
     const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
     const uint KEYEVENTF_KEYUP = 0x0002;
     const uint KEYEVENTF_UNICODE = 0x0004;
@@ -65,7 +66,7 @@ public static class ProntoFixWinInput {
         var inp = new INPUT { type = INPUT_MOUSE };
         inp.u.mi.dx = (int)Math.Round(cx * 65535.0);
         inp.u.mi.dy = (int)Math.Round(cy * 65535.0);
-        inp.u.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
+        inp.u.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
         Send(inp);
     }
 

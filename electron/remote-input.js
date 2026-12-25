@@ -4,6 +4,10 @@ const { spawn, spawnSync } = require('child_process');
 
 const VALID_KINDS = new Set(['move', 'down', 'up', 'wheel', 'keydown', 'keyup', 'release']);
 const MAX_KEY_LENGTH = 32;
+// The Wayland portal asks for its own monitor and maps coordinates to it.
+const CAPTURE_TARGET_BACKENDS = new Set(['windows-sendinput', 'x11-xtest']);
+const FULL_REGION = Object.freeze({ x: 0, y: 0, width: 1, height: 1 });
+const UNKNOWN_TARGET = Object.freeze({ blocked: 'displayUnknown', region: null });
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -49,6 +53,38 @@ function sanitizeInputEvent(raw) {
   return { kind: 'release' };
 }
 
+// Region of the shared monitor inside the virtual desktop, normalized so that 0 and 1 are its first and last pixels.
+function computeDisplayRegion(rect, rects) {
+  const left = Math.min(...rects.map(item => item.x));
+  const top = Math.min(...rects.map(item => item.y));
+  const spanX = Math.max(1, Math.max(...rects.map(item => item.x + item.width)) - left - 1);
+  const spanY = Math.max(1, Math.max(...rects.map(item => item.y + item.height)) - top - 1);
+  return {
+    x: (rect.x - left) / spanX,
+    y: (rect.y - top) / spanY,
+    width: (rect.width - 1) / spanX,
+    height: (rect.height - 1) / spanY
+  };
+}
+
+// `displays` holds { id, rect } with rects in physical pixels.
+function resolveCaptureTarget({ source, displays, platform = process.platform, screenSourceCount = 0 }) {
+  const sourceId = String(source?.id || '');
+  if (sourceId.startsWith('window:')) return { blocked: 'windowShared', region: null };
+  if (!sourceId.startsWith('screen:')) return UNKNOWN_TARGET;
+  if (displays.length === 1) return { blocked: '', region: FULL_REGION };
+  const display = displays.find(item => String(item.id) === String(source.display_id));
+  if (display) return { blocked: '', region: computeDisplayRegion(display.rect, displays.map(item => item.rect)) };
+  // X11 without per-monitor capture exposes the whole desktop as a single source.
+  if (platform === 'linux' && !source.display_id && screenSourceCount === 1) return { blocked: '', region: FULL_REGION };
+  return UNKNOWN_TARGET;
+}
+
+function mapToRegion(event, region) {
+  if (event.kind !== 'move') return event;
+  return { ...event, x: region.x + event.x * region.width, y: region.y + event.y * region.height };
+}
+
 function commandSucceeds(cmd, args) {
   try {
     const res = spawnSync(cmd, args, {
@@ -87,8 +123,11 @@ function detectBackend(env = process.env, platform = process.platform) {
   return { available: false, backend: 'unsupported', reason: `unsupported_platform_${platform}` };
 }
 
-function createRemoteInputController({ getScreenSize, onStateChange } = {}) {
-  const capability = detectBackend();
+function createRemoteInputController({
+  getScreenSize, onStateChange, capability = detectBackend(), spawnProcess = spawn
+} = {}) {
+  const needsCaptureTarget = CAPTURE_TARGET_BACKENDS.has(capability.backend);
+  let captureTarget = needsCaptureTarget ? UNKNOWN_TARGET : { blocked: '', region: FULL_REGION };
   let child = null;
   let enabled = false;
   let enablingPromise = null;
@@ -101,6 +140,7 @@ function createRemoteInputController({ getScreenSize, onStateChange } = {}) {
           available: capability.available,
           enabled,
           backend: activeBackend,
+          blocked: captureTarget.blocked,
           reason
         });
       } catch {}
@@ -114,6 +154,13 @@ function createRemoteInputController({ getScreenSize, onStateChange } = {}) {
       backend: activeBackend,
       reason: capability.reason || ''
     };
+  }
+
+  function setCaptureTarget(target) {
+    if (!needsCaptureTarget) return;
+    captureTarget = target;
+    if (target.blocked) disable('capture_blocked');
+    notifyState('capture_target');
   }
 
   function cleanupProcess(proc) {
@@ -146,6 +193,9 @@ function createRemoteInputController({ getScreenSize, onStateChange } = {}) {
     if (!capability.available) {
       return { ok: false, error: capability.reason || 'UNSUPPORTED', backend: capability.backend };
     }
+    if (captureTarget.blocked) {
+      return { ok: false, error: captureTarget.blocked, backend: capability.backend };
+    }
     if (enabled && child && !child.killed) {
       return { ok: true, enabled: true, backend: activeBackend };
     }
@@ -160,20 +210,20 @@ function createRemoteInputController({ getScreenSize, onStateChange } = {}) {
       try {
         if (capability.backend === 'wayland-portal') {
           const script = fs.readFileSync(path.join(__dirname, 'wayland-remote-input.py'), 'utf8');
-          proc = spawn('python3', ['-u', '-c', script, String(width), String(height)], {
+          proc = spawnProcess('python3', ['-u', '-c', script, String(width), String(height)], {
             stdio: ['pipe', 'pipe', 'pipe'],
             shell: false
           });
         } else if (capability.backend === 'x11-xtest') {
           const script = fs.readFileSync(path.join(__dirname, 'x11-remote-input.py'), 'utf8');
-          proc = spawn('python3', ['-u', '-c', script, String(width), String(height)], {
+          proc = spawnProcess('python3', ['-u', '-c', script, String(width), String(height)], {
             stdio: ['pipe', 'pipe', 'pipe'],
             shell: false
           });
         } else if (capability.backend === 'windows-sendinput') {
           const script = fs.readFileSync(path.join(__dirname, 'win-remote-input.ps1'), 'utf8');
           const encoded = Buffer.from(script, 'utf16le').toString('base64');
-          proc = spawn('powershell.exe', [
+          proc = spawnProcess('powershell.exe', [
             '-NoProfile',
             '-NonInteractive',
             '-ExecutionPolicy',
@@ -288,7 +338,7 @@ function createRemoteInputController({ getScreenSize, onStateChange } = {}) {
     const sanitized = sanitizeInputEvent(rawEvent);
     if (!sanitized) return false;
     try {
-      child.stdin.write(JSON.stringify(sanitized) + '\n');
+      child.stdin.write(JSON.stringify(mapToRegion(sanitized, captureTarget.region)) + '\n');
       return true;
     } catch {
       return false;
@@ -297,6 +347,8 @@ function createRemoteInputController({ getScreenSize, onStateChange } = {}) {
 
   return {
     getStatus,
+    setCaptureTarget,
+    usesCaptureTarget: () => needsCaptureTarget,
     enable,
     disable,
     inject
@@ -306,5 +358,6 @@ function createRemoteInputController({ getScreenSize, onStateChange } = {}) {
 module.exports = {
   createRemoteInputController,
   sanitizeInputEvent,
+  resolveCaptureTarget,
   detectBackend
 };

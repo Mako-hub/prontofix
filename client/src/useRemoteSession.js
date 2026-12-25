@@ -76,6 +76,7 @@ export default function useRemoteSession({
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
   const [localControlSupported, setLocalControlSupported] = useState(false);
   const [localControlBackend, setLocalControlBackend] = useState('unsupported');
+  const [localControlBlocked, setLocalControlBlocked] = useState('');
   const [hostControlEnabled, setHostControlEnabled] = useState(false);
   const [hostControlPending, setHostControlPending] = useState(false);
   const [controlRequestPending, setControlRequestPending] = useState(false);
@@ -104,6 +105,7 @@ export default function useRemoteSession({
   const remoteVideoRef = useRef(null);
   const localControlSupportedRef = useRef(false);
   const localControlBackendRef = useRef('unsupported');
+  const localControlBlockedRef = useRef('');
   const hostControlEnabledRef = useRef(false);
   const controlActivationRef = useRef(0);
   const remoteControlGrantedRef = useRef(false);
@@ -154,11 +156,13 @@ export default function useRemoteSession({
       setLocalControlSupported(supported);
       setLocalControlBackend(state.backend || 'unsupported');
       setHostControlEnabled(enabled);
+      localControlBlockedRef.current = state.blocked || '';
+      setLocalControlBlocked(localControlBlockedRef.current);
       if (!enabled) setControlRequestPending(false);
       if (modeRef.current === 'host') {
         sendProtocolMessage({
           type: 'control-status',
-          supported,
+          supported: canOfferControl(),
           enabled,
           backend: state.backend || 'unsupported'
         });
@@ -184,6 +188,11 @@ export default function useRemoteSession({
     const { t: translations, setErrorMsg: setError } = callbacksRef.current;
     const key = `error_${code}`;
     setError(translations[key] || fallback || translations.errorGeneric || code);
+  }
+
+  // Control can be supported by the device but blocked by what is being shared.
+  function canOfferControl() {
+    return localControlSupportedRef.current && !localControlBlockedRef.current;
   }
 
   function resetRemoteControlState() {
@@ -358,7 +367,7 @@ export default function useRemoteSession({
     }
 
     if (message.type === 'control-request' && modeRef.current === 'host') {
-      if (!localControlSupportedRef.current) {
+      if (!canOfferControl()) {
         sendProtocolMessage({ type: 'control-status', supported: false, enabled: false });
         return;
       }
@@ -392,7 +401,7 @@ export default function useRemoteSession({
         if (modeRef.current === 'host') {
           sendProtocolMessage({
             type: 'control-status',
-            supported: localControlSupportedRef.current,
+            supported: canOfferControl(),
             enabled: hostControlEnabledRef.current,
             backend: localControlBackendRef.current
           });
@@ -514,7 +523,7 @@ export default function useRemoteSession({
       await peer.pc.setLocalDescription(offer);
       if (operationRef.current !== generation || peerRef.current !== peer) return;
       socketRef.current?.emit('offer', { target: viewerId, sdp: offer });
-      if (autoEnableControl && localControlSupportedRef.current) {
+      if (autoEnableControl && canOfferControl()) {
         enableHostControl();
       }
     } catch (error) {
@@ -754,6 +763,10 @@ export default function useRemoteSession({
       reportError('remoteControlUnsupported');
       return false;
     }
+    if (localControlBlockedRef.current) {
+      reportError(localControlBlockedRef.current);
+      return false;
+    }
     const activation = ++controlActivationRef.current;
     const isStale = () => controlActivationRef.current !== activation;
     setHostControlPending(true);
@@ -804,7 +817,7 @@ export default function useRemoteSession({
     } catch {}
     sendProtocolMessage({
       type: 'control-status',
-      supported: localControlSupportedRef.current,
+      supported: canOfferControl(),
       enabled: false,
       backend: localControlBackendRef.current
     });
@@ -959,6 +972,7 @@ export default function useRemoteSession({
     transfers,
     playbackBlocked,
     localControlSupported,
+    localControlBlocked,
     localControlBackend,
     hostControlEnabled,
     hostControlPending,

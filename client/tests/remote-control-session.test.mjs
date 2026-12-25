@@ -104,6 +104,7 @@ async function startHost(t) {
   const handlers = new Map();
   const pendingEnables = [];
   const calls = { disable: 0 };
+  const native = {};
   const originalFetch = globalThis.fetch;
   globalThis.__activeRuntime = runtime.api;
   globalThis.__fakeSocket = {
@@ -121,7 +122,7 @@ async function startHost(t) {
         status: async () => ({ available: true, enabled: false, backend: 'test' }),
         enable: () => new Promise(resolve => pendingEnables.push(resolve)),
         disable: async () => { calls.disable += 1; },
-        onStateChange: () => () => {}
+        onStateChange: listener => { native.notify = listener; return () => {}; }
       }
     }
   };
@@ -140,7 +141,7 @@ async function startHost(t) {
   const session = await render();
   assert.equal(session.mode, 'host');
   assert.equal(session.localControlSupported, true);
-  return { render, handlers, pendingEnables, calls };
+  return { render, handlers, pendingEnables, calls, native };
 }
 
 test('remote control stays off when the viewer leaves while activation is pending', async t => {
@@ -186,7 +187,8 @@ test('remote control is enabled when the viewer is still connected', async t => 
 
 class FakePeerConnection {
   createDataChannel() {
-    this.channel = { readyState: 'open', send() {}, close() {} };
+    this.sent = [];
+    this.channel = { readyState: 'open', send: data => this.sent.push(data), close() {} };
     FakePeerConnection.last = this;
     return this.channel;
   }
@@ -265,4 +267,20 @@ test('chat is cleared when another viewer is accepted, not when the previous one
   assert.deepEqual((await host.render()).messages, []);
   next.send({ type: 'chat', id: 'm2', text: 'soy otro' });
   assert.deepEqual((await host.render()).messages.map(item => item.text), ['soy otro']);
+});
+
+test('sharing a window keeps the session view-only and tells the viewer', async t => {
+  stubScreenCapture(t);
+  const host = await startHost(t);
+  host.native.notify({ available: true, enabled: false, backend: 'test', blocked: 'windowShared' });
+  const viewer = await connectViewer(host, 'viewer-1');
+  const session = await host.render();
+  assert.equal(session.localControlBlocked, 'windowShared');
+
+  const status = () => JSON.parse(FakePeerConnection.last.sent.at(-1));
+  assert.equal(status().supported, false);
+  viewer.send({ type: 'control-request' });
+  assert.equal((await host.render()).controlRequestPending, false);
+  assert.equal(await session.enableHostControl(), false);
+  assert.equal(host.pendingEnables.length, 0);
 });

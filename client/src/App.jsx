@@ -246,7 +246,7 @@ export default function App() {
   const {
     socket, socketConnected, activeServerOrigin, isLocalOnly, mode, roomId, isPermanentId, hostStarting,
     joinStarting, pendingViewerId, rtcState, dataChannelOpen, messages,
-    transfers, playbackBlocked, localControlSupported, hostControlEnabled,
+    transfers, playbackBlocked, localControlSupported, localControlBlocked, hostControlEnabled,
     hostControlPending, controlRequestPending, remoteControlSupported,
     remoteControlGranted, remoteControlRequested, remoteControlActive,
     localVideoRef, remoteVideoRef, hostSession, connectToSession, resetSession,
@@ -707,7 +707,12 @@ export default function App() {
                 </div>
               </div>
             )}
-            {dataChannelOpen && localControlSupported && (
+            {dataChannelOpen && localControlSupported && localControlBlocked && (
+              <p data-control-blocked={localControlBlocked} className="mb-5 p-3.5 bg-amber-950/30 border border-amber-800/50 rounded-2xl text-xs text-amber-200 text-left">
+                {t[`error_${localControlBlocked}`]}
+              </p>
+            )}
+            {dataChannelOpen && localControlSupported && !localControlBlocked && (
               <div className="mb-5 p-3.5 bg-slate-950/90 border border-slate-800 rounded-2xl flex items-center justify-between text-xs">
                 <span className={`flex items-center space-x-2 font-semibold ${hostControlEnabled ? 'text-emerald-400' : 'text-slate-400'}`}>
                   <span className={`w-2 h-2 rounded-full ${hostControlEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`}></span>

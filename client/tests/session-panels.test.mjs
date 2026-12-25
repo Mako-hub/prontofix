@@ -84,3 +84,9 @@ test('host can still reach received files after the viewer leaves', () => {
   });
   assert.ok(hasToggle(html, 'files'));
 });
+
+test('host is told to share the full screen when control is blocked', () => {
+  const blocked = renderSession({ localControlSupported: true, localControlBlocked: 'windowShared' });
+  assert.ok(blocked.includes('data-control-blocked="windowShared"'));
+  assert.ok(!renderSession({ localControlSupported: true, localControlBlocked: '' }).includes('data-control-blocked'));
+});

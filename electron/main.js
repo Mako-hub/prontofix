@@ -2,7 +2,7 @@ const { app, BrowserWindow, session, shell, desktopCapturer, dialog, ipcMain, sa
 const path = require('path');
 const { startServer } = require('../server/index.js');
 const { createIdentityStore } = require('./identity-store.js');
-const { createRemoteInputController } = require('./remote-input.js');
+const { createRemoteInputController, resolveCaptureTarget } = require('./remote-input.js');
 
 const ALLOWED_PERMISSIONS = new Set(['media', 'display-capture', 'clipboard-sanitized-write']);
 const ALLOWED_EXTERNAL_HOSTS = new Set(['makotech.ch', 'www.makotech.ch', 'ticketsfix.makotech.ch']);
@@ -11,6 +11,7 @@ let runtime = null;
 let appOrigin = '';
 let identityStore = null;
 let remoteInput = null;
+let sharedCapture = null;
 let quitting = false;
 let pendingDeepLink = null;
 
@@ -75,6 +76,30 @@ function isSafeExternalUrl(rawUrl) {
   }
 }
 
+function physicalDisplayRect(display) {
+  if (process.platform === 'win32') return screen.dipToScreenRect(null, display.bounds);
+  const { bounds, scaleFactor, nativeOrigin } = display;
+  return {
+    x: nativeOrigin?.x ?? Math.round(bounds.x * scaleFactor),
+    y: nativeOrigin?.y ?? Math.round(bounds.y * scaleFactor),
+    width: Math.round(bounds.width * scaleFactor),
+    height: Math.round(bounds.height * scaleFactor)
+  };
+}
+
+function updateCaptureTarget() {
+  if (!sharedCapture || !remoteInput?.usesCaptureTarget()) return;
+  const displays = screen.getAllDisplays().map(display => ({ id: display.id, rect: physicalDisplayRect(display) }));
+  remoteInput.setCaptureTarget(resolveCaptureTarget({ ...sharedCapture, displays }));
+}
+
+// The helper caches the desktop size, so control must be granted again after a layout change.
+function handleDisplayLayoutChange() {
+  if (!sharedCapture || !remoteInput?.usesCaptureTarget()) return;
+  remoteInput.disable('display_changed');
+  updateCaptureTarget();
+}
+
 async function chooseCaptureSource(request, callback) {
   try {
     if (!isAppOrigin(request.frame?.url)) {
@@ -103,7 +128,13 @@ async function chooseCaptureSource(request, callback) {
       callback(null);
       return;
     }
-    const streams = { video: sources[response] };
+    const source = sources[response];
+    sharedCapture = {
+      source: { id: source.id, display_id: source.display_id },
+      screenSourceCount: sources.filter(item => item.id.startsWith('screen:')).length
+    };
+    updateCaptureTarget();
+    const streams = { video: source };
     if (request.audioRequested && process.platform !== 'linux') streams.audio = 'loopback';
     callback(streams);
   } catch {
@@ -225,6 +256,11 @@ if (!hasLock) {
             mainWindow.webContents.send('remote-input:state', state);
           }
         }
+      });
+      screen.on('display-added', handleDisplayLayoutChange);
+      screen.on('display-removed', handleDisplayLayoutChange);
+      screen.on('display-metrics-changed', (_event, _display, changedMetrics) => {
+        if (changedMetrics.some(metric => metric !== 'workArea')) handleDisplayLayoutChange();
       });
       const bindHost = process.env.HOST || '127.0.0.1';
       runtime = await startServer({
