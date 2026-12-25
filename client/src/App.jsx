@@ -557,7 +557,7 @@ export default function App() {
       <div className="absolute bottom-[-15%] right-[10%] w-[600px] h-[600px] bg-indigo-600/10 rounded-full blur-[160px] pointer-events-none"></div>
 
       <header className="border-b border-slate-800/80 bg-slate-900/40 backdrop-blur-md sticky top-0 z-50 px-8 py-4 flex items-center justify-between">
-        <div className="flex items-center space-x-3 cursor-pointer group" onClick={resetSession}>
+        <div className="flex items-center space-x-3 group">
           <div className="w-10 h-10 rounded-xl shadow-lg shadow-amber-500/15 group-hover:scale-105 transition-transform">
             <ProntoFixMark className="w-10 h-10" idPrefix="hdr" />
           </div>
