@@ -777,7 +777,11 @@ async function startServer(options = {}) {
         socket.data.joinedRoomId = roomId;
         socket.join(roomId);
         socket.emit('join-success', { requestId, roomId, hostId: session.hostId, hostOs: session.hostOs || '' });
-        io.to(session.hostId).emit('viewer-connected', { viewerId: socket.id });
+        io.to(session.hostId).emit('viewer-connected', {
+      viewerId: socket.id,
+      viewerRoomId: socket.data.isPermanentIdentity ? socket.data.assignedRoomId : '',
+      viewerOs: socket.data.deviceOs || ''
+    });
       } catch (error) {
         if (socket.connected) sendError(socket, error.message === 'KDF_QUEUE_FULL' ? 'busy' : 'server_error', 'Unable to join session.', requestId);
       } finally {
