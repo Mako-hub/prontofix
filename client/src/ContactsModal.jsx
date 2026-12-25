@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useId } from 'react';
 import {
   Users, Star, Clock, Search, Plus, Pencil, Trash2, RotateCcw,
   Download, Upload, ArrowRight, Lock, Key, Tag, X, Check, Monitor, Terminal, Smartphone
@@ -61,7 +61,7 @@ function OsBadge({ os }) {
   if (!meta) return null;
   return (
     <span
-      className={`inline-flex items-center space-x-1 text-[10px] font-semibold px-2 py-0.5 rounded-full border ${meta.badgeClass}`}
+      className={`inline-flex items-center space-x-1 text-xs font-semibold px-2 py-0.5 rounded-full border ${meta.badgeClass}`}
     >
       {meta.icon}
       <span>{meta.label}</span>
@@ -92,6 +92,23 @@ export default function ContactsModal({
   const [formError, setFormError] = useState('');
   const [feedback, setFeedback] = useState(null);
   const fileInputRef = useRef(null);
+  const aliasId = useId();
+  const codeId = useId();
+  const osId = useId();
+  const deviceNameId = useId();
+  const tagsId = useId();
+  const noteId = useId();
+  const searchId = useId();
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (editingForm) { setEditingForm(null); return; }
+      onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [editingForm, onClose]);
 
   const contactsById = useMemo(() => {
     const map = new Map();
@@ -286,7 +303,7 @@ export default function ContactsModal({
           showToast('err', t[result?.code] || t.importError);
           return;
         }
-        showToast('ok', `${t.importSuccess} +${result.added || 0} / ~${result.updated || 0} / !${(result.skipped || 0) + imported.invalid}`);
+        showToast('ok', t.importResult.replace('{added}', String(result.added || 0)).replace('{updated}', String(result.updated || 0)).replace('{skipped}', String((result.skipped || 0) + imported.invalid)));
       } catch {
         showToast('err', t.importError);
       }
@@ -309,7 +326,7 @@ export default function ContactsModal({
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-4">
+    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-4" role="dialog" aria-modal="true" aria-label={t.contactsTitle}>
       <div className="bg-slate-900 border border-slate-800 rounded-3xl max-w-3xl w-full max-h-[86vh] shadow-2xl flex flex-col overflow-hidden relative">
         {/* Ambient corner glow */}
         <div className="absolute -top-20 -right-20 w-56 h-56 bg-amber-500/10 rounded-full blur-3xl pointer-events-none"></div>
@@ -322,7 +339,7 @@ export default function ContactsModal({
             </div>
             <div>
               <h3 className="text-base font-black text-white leading-tight">{t.contactsTitle}</h3>
-              <p className="text-[11px] text-slate-400">{t.contactsSubtitle}</p>
+              <p className="text-xs text-slate-400">{t.contactsSubtitle}</p>
             </div>
           </div>
 
@@ -330,7 +347,7 @@ export default function ContactsModal({
             <button
               onClick={handleExport}
               disabled={contacts.length === 0}
-              className="px-2.5 py-2 bg-slate-950 hover:bg-slate-800 disabled:opacity-40 border border-slate-800 rounded-xl text-slate-300 hover:text-white text-[11px] font-semibold flex items-center space-x-1.5 transition-all"
+              className="px-2.5 py-2 bg-slate-950 hover:bg-slate-800 disabled:opacity-40 border border-slate-800 rounded-xl text-slate-300 hover:text-white text-xs font-semibold flex items-center space-x-1.5 transition-all"
               title={t.exportBtn}
             >
               <Download className="w-3.5 h-3.5" />
@@ -339,7 +356,7 @@ export default function ContactsModal({
 
             <button
               onClick={() => fileInputRef.current?.click()}
-              className="px-2.5 py-2 bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-slate-300 hover:text-white text-[11px] font-semibold flex items-center space-x-1.5 transition-all"
+              className="px-2.5 py-2 bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl text-slate-300 hover:text-white text-xs font-semibold flex items-center space-x-1.5 transition-all"
               title={t.importBtn}
             >
               <Upload className="w-3.5 h-3.5" />
@@ -363,8 +380,9 @@ export default function ContactsModal({
 
             <button
               onClick={onClose}
-              className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-colors"
+              className="p-1.5 min-w-6 min-h-6 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-colors"
               title={t.closeBtn}
+              aria-label={t.closeBtn}
             >
               <X className="w-4 h-4" />
             </button>
@@ -403,25 +421,27 @@ export default function ContactsModal({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                <label htmlFor={aliasId} className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
                   {t.aliasLabel}
                 </label>
                 <input
+                  id={aliasId}
                   type="text"
                   maxLength={50}
                   placeholder={t.aliasPlaceholder}
                   value={editingForm.alias}
                   onChange={(e) => setEditingForm({ ...editingForm, alias: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-500 transition-colors"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-500 transition-colors"
                   autoFocus
                 />
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                <label htmlFor={codeId} className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
                   {t.codeLabel}
                 </label>
                 <input
+                  id={codeId}
                   type="text"
                   maxLength={11}
                   placeholder={t.codePlaceholder}
@@ -429,17 +449,18 @@ export default function ContactsModal({
                   onChange={(e) =>
                     setEditingForm({ ...editingForm, id: e.target.value.replace(/[^\d\s]/g, '') })
                   }
-                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 font-mono text-xs font-bold text-amber-400 placeholder-slate-600 focus:outline-none focus:border-amber-500 transition-colors"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 font-mono text-xs font-bold text-amber-400 placeholder-slate-400 focus:outline-none focus:border-amber-500 transition-colors"
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                <label htmlFor={osId} className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
                   {t.osLabel}
                 </label>
                 <select
+                  id={osId}
                   value={editingForm.os}
                   onChange={(e) => setEditingForm({ ...editingForm, os: e.target.value })}
                   className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-xs text-white focus:outline-none focus:border-amber-500 transition-colors cursor-pointer"
@@ -453,52 +474,56 @@ export default function ContactsModal({
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                <label htmlFor={deviceNameId} className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
                   {t.deviceNameLabel}
                 </label>
                 <input
+                  id={deviceNameId}
                   type="text"
                   maxLength={60}
                   placeholder={t.deviceNamePlaceholder}
                   value={editingForm.deviceName}
                   onChange={(e) => setEditingForm({ ...editingForm, deviceName: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 font-mono text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-500 transition-colors"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 font-mono text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-500 transition-colors"
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                <label htmlFor={tagsId} className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
                   {t.tagsLabel}
                 </label>
                 <input
+                  id={tagsId}
                   type="text"
                   maxLength={100}
                   placeholder={t.tagsPlaceholder}
                   value={editingForm.tags}
                   onChange={(e) => setEditingForm({ ...editingForm, tags: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-500 transition-colors"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-500 transition-colors"
                 />
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                <label htmlFor={noteId} className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
                   {t.noteLabel}
                 </label>
                 <input
+                  id={noteId}
                   type="text"
                   maxLength={140}
                   placeholder={t.notePlaceholder}
                   value={editingForm.note}
                   onChange={(e) => setEditingForm({ ...editingForm, note: e.target.value })}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-amber-500 transition-colors"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-xs text-white placeholder-slate-400 focus:outline-none focus:border-amber-500 transition-colors"
                 />
               </div>
             </div>
 
             <button
               type="button"
+              aria-pressed={editingForm.favorite}
               onClick={() => setEditingForm({ ...editingForm, favorite: !editingForm.favorite })}
               className={`w-full py-2.5 px-4 rounded-2xl border text-xs font-bold flex items-center justify-between transition-all ${
                 editingForm.favorite
@@ -550,7 +575,7 @@ export default function ContactsModal({
                     }`}
                   >
                     <span>{t.tabContacts}</span>
-                    <span className="text-[10px] text-slate-400 font-mono">({contacts.length})</span>
+                    <span className="text-xs text-slate-400 font-mono">({contacts.length})</span>
                   </button>
                   <button
                     onClick={() => setActiveTab('favorites')}
@@ -562,7 +587,7 @@ export default function ContactsModal({
                   >
                     <Star className="w-3 h-3 fill-current" />
                     <span>{t.tabFavorites}</span>
-                    <span className="text-[10px] font-mono opacity-75">({favoritesCount})</span>
+                    <span className="text-xs font-mono opacity-75">({favoritesCount})</span>
                   </button>
                   <button
                     onClick={() => setActiveTab('recents')}
@@ -574,7 +599,7 @@ export default function ContactsModal({
                   >
                     <Clock className="w-3 h-3" />
                     <span>{t.tabRecents}</span>
-                    <span className="text-[10px] font-mono opacity-75">({recents.length})</span>
+                    <span className="text-xs font-mono opacity-75">({recents.length})</span>
                   </button>
                   <button
                     onClick={() => setActiveTab('trash')}
@@ -587,15 +612,17 @@ export default function ContactsModal({
                     <Trash2 className="w-3 h-3" />
                     <span>{t.tabTrash}</span>
                     {trash.length > 0 && (
-                      <span className="text-[10px] font-mono opacity-75">({trash.length})</span>
+                      <span className="text-xs font-mono opacity-75">({trash.length})</span>
                     )}
                   </button>
                 </div>
 
                 <div className="relative flex-1 md:max-w-xs">
-                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
+                    id={searchId}
                     type="text"
+                    aria-label={t.searchContactsPlaceholder}
                     placeholder={t.searchContactsPlaceholder}
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
@@ -607,10 +634,10 @@ export default function ContactsModal({
               {/* Multi-tag color-dot filter bar */}
               {(activeTab === 'all' || activeTab === 'favorites') && allTags.length > 0 && (
                 <div className="flex items-center flex-wrap gap-1.5">
-                  <Tag className="w-3 h-3 text-slate-500 mr-1" />
+                  <Tag className="w-3 h-3 text-slate-400 mr-1" />
                   <button
                     onClick={() => setSelectedTags([])}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all border ${
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all border ${
                       selectedTags.length === 0
                         ? 'bg-amber-500 border-amber-400 text-slate-950'
                         : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
@@ -624,7 +651,7 @@ export default function ContactsModal({
                       <button
                         key={tag}
                         onClick={() => toggleTagFilter(tag)}
-                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all border inline-flex items-center space-x-1.5 ${
+                        className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all border inline-flex items-center space-x-1.5 ${
                           active
                             ? 'bg-slate-800 border-amber-400/60 text-white shadow-sm'
                             : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
@@ -653,7 +680,7 @@ export default function ContactsModal({
                     <div className="flex justify-end pb-1">
                       <button
                         onClick={() => { if (window.confirm(t.emptyTrashConfirm || t.emptyTrashBtn)) runContactAction(onEmptyTrash); }}
-                        className="px-3 py-1.5 bg-red-950/50 hover:bg-red-900/60 border border-red-800/60 text-red-300 rounded-xl text-[11px] font-bold transition-all"
+                        className="px-3 py-1.5 bg-red-950/50 hover:bg-red-900/60 border border-red-800/60 text-red-300 rounded-xl text-xs font-bold transition-all"
                       >
                         {t.emptyTrashBtn}
                       </button>
@@ -675,7 +702,7 @@ export default function ContactsModal({
                             {item.deviceName && (
                               <>
                                 <span>•</span>
-                                <span className="text-slate-500">{item.deviceName}</span>
+                                <span className="text-slate-400">{item.deviceName}</span>
                               </>
                             )}
                           </div>
@@ -744,20 +771,20 @@ export default function ContactsModal({
                                 </span>
                               )}
                               {saved && !unnamedSaved && (
-                                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                                <span className="text-xs font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
                                   {t.savedBadge}
                                 </span>
                               )}
                               {unnamedSaved && (
-                                <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/25">
+                                <span className="text-xs font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/25">
                                   {t.unnamedBadge}
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center space-x-2 text-[11px] text-slate-400 font-mono mt-0.5">
+                            <div className="flex items-center space-x-2 text-xs text-slate-400 font-mono mt-0.5">
                               <span>{formatDeviceId(item.id)}</span>
                               <span>•</span>
-                              <span className="font-sans text-[10px] text-slate-500">
+                              <span className="font-sans text-xs text-slate-400">
                                 {formatDate(item.lastConnected)}
                               </span>
                             </div>
@@ -841,7 +868,7 @@ export default function ContactsModal({
                               <button
                                 type="button"
                                 onClick={() => openEditForm(contact)}
-                                className="inline-flex items-center space-x-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition-colors"
+                                className="inline-flex items-center space-x-1 text-xs font-bold px-2 py-0.5 rounded-full bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 transition-colors"
                                 title={t.editContactTitle}
                               >
                                 <Pencil className="w-2.5 h-2.5" />
@@ -850,10 +877,10 @@ export default function ContactsModal({
                             )}
                             <OsBadge os={resolvedOs} />
                             <span
-                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                              className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${
                                 status.online
                                   ? 'bg-emerald-950/60 border-emerald-800/60 text-emerald-400'
-                                  : 'bg-slate-900 border-slate-800 text-slate-500'
+                                  : 'bg-slate-900 border-slate-800 text-slate-400'
                               }`}
                             >
                               {status.online ? t.onlineLabel : t.offlineLabel}
@@ -871,7 +898,7 @@ export default function ContactsModal({
                           <div className="flex items-center space-x-2 flex-wrap text-xs font-mono mt-0.5">
                             {unnamed ? (
                               contact.lastConnected && (
-                                <span className="font-sans text-[11px] text-slate-500">
+                                <span className="font-sans text-xs text-slate-400">
                                   {formatDate(contact.lastConnected)}
                                 </span>
                               )
@@ -883,7 +910,7 @@ export default function ContactsModal({
                             {contact.deviceName && (
                               <>
                                 {(!unnamed || contact.lastConnected) && <span className="text-slate-600">•</span>}
-                                <span className="text-[11px] text-slate-400 truncate max-w-[200px]">
+                                <span className="text-xs text-slate-400 truncate max-w-[200px]">
                                   {contact.deviceName}
                                 </span>
                               </>
@@ -891,7 +918,7 @@ export default function ContactsModal({
                           </div>
 
                           {contact.note && (
-                            <p className="text-[11px] text-slate-400 mt-1 truncate max-w-md">
+                            <p className="text-xs text-slate-400 mt-1 truncate max-w-md">
                               {contact.note}
                             </p>
                           )}
@@ -901,7 +928,7 @@ export default function ContactsModal({
                               {contact.tags.map((tag) => (
                                 <span
                                   key={tag}
-                                  className="inline-flex items-center space-x-1.5 text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-900 text-slate-300 border border-slate-800"
+                                  className="inline-flex items-center space-x-1.5 text-xs font-semibold px-2 py-0.5 rounded-md bg-slate-900 text-slate-300 border border-slate-800"
                                 >
                                   <span className={`w-1.5 h-1.5 rounded-full ${getTagDotColor(tag)}`} />
                                   <span>{tag}</span>
@@ -918,9 +945,11 @@ export default function ContactsModal({
                           className={`p-2 rounded-xl border transition-all ${
                             contact.favorite
                               ? 'bg-amber-500/10 border-amber-500/30 text-amber-400'
-                              : 'bg-slate-900 border-slate-800 text-slate-500 hover:text-amber-300'
+                              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-amber-300'
                           }`}
                           title={t.favoriteLabel}
+                          aria-label={t.favoriteLabel}
+                          aria-pressed={contact.favorite}
                         >
                           <Star className={`w-3.5 h-3.5 ${contact.favorite ? 'fill-current' : ''}`} />
                         </button>
@@ -936,7 +965,8 @@ export default function ContactsModal({
                         <button
                           onClick={() => runContactAction(onDeleteContact, contact.id)}
                           className="p-2 rounded-xl bg-slate-900 hover:bg-red-950/60 border border-slate-800 hover:border-red-800/60 text-slate-400 hover:text-red-400 transition-all"
-                          title={t.tabTrash}
+                          title={t.deleteContactBtn}
+                          aria-label={t.deleteContactBtn}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -958,7 +988,7 @@ export default function ContactsModal({
         )}
 
         {/* Privacy Footer */}
-        <div className="px-6 py-3 bg-slate-950/80 border-t border-slate-800/80 flex items-center space-x-2 text-[11px] text-slate-500">
+        <div className="px-6 py-3 bg-slate-950/80 border-t border-slate-800/80 flex items-center space-x-2 text-xs text-slate-400">
           <Lock className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />
           <span>{t.contactsPrivacyNote}</span>
         </div>
