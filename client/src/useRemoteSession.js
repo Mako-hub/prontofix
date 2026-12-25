@@ -7,6 +7,7 @@ import {
   generateRandomDeviceId,
   hasCryptoSubtle
 } from './identity';
+import { normalizeOs } from './contacts';
 
 const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -68,6 +69,8 @@ export default function useRemoteSession({
   const [hostStarting, setHostStarting] = useState(false);
   const [joinStarting, setJoinStarting] = useState(false);
   const [pendingViewerId, setPendingViewerId] = useState(null);
+  const [pendingViewerRoomId, setPendingViewerRoomId] = useState('');
+  const [pendingViewerOs, setPendingViewerOs] = useState('');
   const [hostViewerLeft, setHostViewerLeft] = useState(false);
   const [rtcState, setRtcState] = useState('idle');
   const [dataChannelOpen, setDataChannelOpen] = useState(false);
@@ -250,6 +253,8 @@ export default function useRemoteSession({
     joinedInfoRef.current = null;
     capturePendingRef.current = false;
     setPendingViewerId(null);
+    setPendingViewerRoomId('');
+    setPendingViewerOs('');
     setHostViewerLeft(false);
     setHostStarting(false);
     setJoinStarting(false);
@@ -497,6 +502,8 @@ export default function useRemoteSession({
     const generation = ++operationRef.current;
     activePeerRef.current = viewerId;
     setPendingViewerId(null);
+    setPendingViewerRoomId('');
+    setPendingViewerOs('');
     setMessages([]);
     setRtcState('capturing');
     try {
@@ -656,17 +663,21 @@ export default function useRemoteSession({
       changeMode('home');
       reportError(payload.code || 'generic', payload.message);
     });
-    s.on('viewer-connected', ({ viewerId }) => {
-      if (modeRef.current === 'host' && typeof viewerId === 'string') {
-        setPendingViewerId(viewerId);
-        setHostViewerLeft(false);
-      }
+    s.on('viewer-connected', ({ viewerId, viewerRoomId, viewerOs }) => {
+      if (modeRef.current !== 'host' || typeof viewerId !== 'string') return;
+      setPendingViewerId(viewerId);
+      setHostViewerLeft(false);
+      const roomId = typeof viewerRoomId === 'string' && /^\d{9}$/.test(viewerRoomId) ? viewerRoomId : '';
+      setPendingViewerRoomId(roomId);
+      setPendingViewerOs(normalizeOs(viewerOs));
     });
     s.on('viewer-disconnected', ({ viewerId }) => {
       if (modeRef.current !== 'host' || (activePeerRef.current && viewerId !== activePeerRef.current)) return;
       operationRef.current += 1;
       activePeerRef.current = null;
       setPendingViewerId(null);
+      setPendingViewerRoomId('');
+      setPendingViewerOs('');
       setHostViewerLeft(true);
       closePeer({ keepReceivedFiles: true });
     });
@@ -711,6 +722,8 @@ export default function useRemoteSession({
       setSocketConnected(false);
       setIsPermanentId(false);
       setPendingViewerId(null);
+      setPendingViewerRoomId('');
+      setPendingViewerOs('');
       closePeer();
       setMessages([]);
       activePeerRef.current = null;
@@ -754,7 +767,6 @@ export default function useRemoteSession({
       reportError('invalidCode');
       return;
     }
-    callbacksRef.current.onHistory?.(cleanId, '');
     const operation = ++operationRef.current;
     setJoinStarting(true);
     setErrorMsg('');
@@ -769,6 +781,8 @@ export default function useRemoteSession({
     if (pendingViewerId) socketRef.current?.emit('viewer-reject', { viewerId: pendingViewerId });
     activePeerRef.current = null;
     setPendingViewerId(null);
+    setPendingViewerRoomId('');
+    setPendingViewerOs('');
   }
 
   async function enableHostControl() {
@@ -980,6 +994,8 @@ export default function useRemoteSession({
     hostStarting,
     joinStarting,
     pendingViewerId,
+    pendingViewerRoomId,
+    pendingViewerOs,
     hostViewerLeft,
     rtcState,
     dataChannelOpen,
