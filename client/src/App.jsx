@@ -245,7 +245,7 @@ export default function App() {
   });
   const {
     socket, socketConnected, activeServerOrigin, isLocalOnly, mode, roomId, isPermanentId, hostStarting,
-    joinStarting, pendingViewerId, rtcState, dataChannelOpen, messages,
+    joinStarting, pendingViewerId, hostViewerLeft, rtcState, dataChannelOpen, messages,
     transfers, playbackBlocked, localControlSupported, localControlBlocked, hostControlEnabled,
     hostControlPending, controlRequestPending, remoteControlSupported,
     remoteControlGranted, remoteControlRequested, remoteControlActive,

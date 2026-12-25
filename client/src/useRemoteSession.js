@@ -68,6 +68,7 @@ export default function useRemoteSession({
   const [hostStarting, setHostStarting] = useState(false);
   const [joinStarting, setJoinStarting] = useState(false);
   const [pendingViewerId, setPendingViewerId] = useState(null);
+  const [hostViewerLeft, setHostViewerLeft] = useState(false);
   const [rtcState, setRtcState] = useState('idle');
   const [dataChannelOpen, setDataChannelOpen] = useState(false);
   const [messages, setMessages] = useState([]);
@@ -249,6 +250,7 @@ export default function useRemoteSession({
     joinedInfoRef.current = null;
     capturePendingRef.current = false;
     setPendingViewerId(null);
+    setHostViewerLeft(false);
     setHostStarting(false);
     setJoinStarting(false);
     closePeer();
@@ -655,13 +657,17 @@ export default function useRemoteSession({
       reportError(payload.code || 'generic', payload.message);
     });
     s.on('viewer-connected', ({ viewerId }) => {
-      if (modeRef.current === 'host' && typeof viewerId === 'string') setPendingViewerId(viewerId);
+      if (modeRef.current === 'host' && typeof viewerId === 'string') {
+        setPendingViewerId(viewerId);
+        setHostViewerLeft(false);
+      }
     });
     s.on('viewer-disconnected', ({ viewerId }) => {
       if (modeRef.current !== 'host' || (activePeerRef.current && viewerId !== activePeerRef.current)) return;
       operationRef.current += 1;
       activePeerRef.current = null;
       setPendingViewerId(null);
+      setHostViewerLeft(true);
       closePeer({ keepReceivedFiles: true });
     });
     s.on('offer', async ({ sender, sdp }) => {
@@ -974,6 +980,7 @@ export default function useRemoteSession({
     hostStarting,
     joinStarting,
     pendingViewerId,
+    hostViewerLeft,
     rtcState,
     dataChannelOpen,
     messages,
