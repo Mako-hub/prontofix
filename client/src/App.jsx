@@ -138,15 +138,6 @@ export default function App() {
   const [copied, setCopied] = useState(false);
   const [openPanel, setOpenPanel] = useState(null);
   const [waitSeconds, setWaitSeconds] = useState(0);
-
-  useEffect(() => {
-    if (rtcState !== 'signaling') {
-      setWaitSeconds(0);
-      return undefined;
-    }
-    const timer = setInterval(() => setWaitSeconds(s => s + 1), 1000);
-    return () => clearInterval(timer);
-  }, [rtcState]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false);
@@ -314,6 +305,15 @@ export default function App() {
     rejectControlRequest, toggleRemoteControl, sendRemoteInput,
     regenerateDeviceId, sendChat, sendFile, playRemote
   } = session;
+
+  useEffect(() => {
+    if (rtcState !== 'signaling') {
+      setWaitSeconds(0);
+      return undefined;
+    }
+    const timer = setInterval(() => setWaitSeconds(s => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [rtcState]);
 
   useEffect(() => {
     if (mode !== 'viewer' || !remoteControlActive) return undefined;
