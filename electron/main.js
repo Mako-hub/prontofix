@@ -1,10 +1,10 @@
-const { app, BrowserWindow, session, shell, desktopCapturer, dialog, ipcMain, safeStorage, screen } = require('electron');
+const { app, BrowserWindow, session, shell, desktopCapturer, dialog, ipcMain, safeStorage, screen, Notification } = require('electron');
 const path = require('path');
 const { startServer } = require('../server/index.js');
 const { createIdentityStore } = require('./identity-store.js');
 const { createRemoteInputController, resolveCaptureTarget } = require('./remote-input.js');
 
-const ALLOWED_PERMISSIONS = new Set(['media', 'display-capture', 'clipboard-sanitized-write']);
+const ALLOWED_PERMISSIONS = new Set(['media', 'display-capture', 'clipboard-sanitized-write', 'fullscreen']);
 const ALLOWED_EXTERNAL_HOSTS = new Set(['makotech.ch', 'www.makotech.ch', 'ticketsfix.makotech.ch']);
 let mainWindow = null;
 let runtime = null;
@@ -14,6 +14,10 @@ let remoteInput = null;
 let sharedCapture = null;
 let quitting = false;
 let pendingDeepLink = null;
+let activeNotification = null;
+let lastNotificationAt = 0;
+const NOTIFICATION_COOLDOWN_MS = 5000;
+let pendingCaptureRequest = null;
 
 function parseDeepLink(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.toLowerCase().startsWith('prontofix://')) return null;
@@ -101,9 +105,20 @@ function handleDisplayLayoutChange() {
 }
 
 async function chooseCaptureSource(request, callback) {
+  let called = false;
+  const finish = value => {
+    if (called) return;
+    called = true;
+    if (pendingCaptureRequest) {
+      clearTimeout(pendingCaptureRequest.timeoutId);
+      pendingCaptureRequest = null;
+    }
+    callback(value);
+  };
+
   try {
     if (!isAppOrigin(request.frame?.url)) {
-      callback(null);
+      finish(null);
       return;
     }
     const sources = await desktopCapturer.getSources({
@@ -112,33 +127,55 @@ async function chooseCaptureSource(request, callback) {
       fetchWindowIcons: true
     });
     if (sources.length === 0) {
-      callback(null);
+      finish(null);
       return;
     }
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      title: 'ProntoFix',
-      message: 'Selecciona la pantalla o ventana que deseas compartir',
-      buttons: [...sources.map(source => source.name.slice(0, 80)), 'Cancelar'],
-      cancelId: sources.length,
-      defaultId: 0,
-      noLink: true
-    });
-    if (response < 0 || response >= sources.length) {
-      callback(null);
+
+    const sourceList = sources.map(source => ({
+      id: source.id,
+      name: source.name.slice(0, 80),
+      type: source.id.startsWith('screen:') ? 'screen' : 'window',
+      thumbnail: source.thumbnail.toDataURL()
+    }));
+
+    // Wayland / fuente única: usar directamente sin selector.
+    if (sources.length === 1) {
+      const source = sources[0];
+      sharedCapture = {
+        source: { id: source.id, display_id: source.display_id },
+        screenSourceCount: sources.filter(item => item.id.startsWith('screen:')).length
+      };
+      updateCaptureTarget();
+      const streams = { video: source };
+      if (request.audioRequested && process.platform !== 'linux') streams.audio = 'loopback';
+      finish(streams);
       return;
     }
-    const source = sources[response];
-    sharedCapture = {
-      source: { id: source.id, display_id: source.display_id },
-      screenSourceCount: sources.filter(item => item.id.startsWith('screen:')).length
+
+    const requestId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    pendingCaptureRequest = {
+      requestId,
+      sourceIds: new Set(sources.map(s => s.id)),
+      sources,
+      callback: finish,
+      timeoutId: null
     };
-    updateCaptureTarget();
-    const streams = { video: source };
-    if (request.audioRequested && process.platform !== 'linux') streams.audio = 'loopback';
-    callback(streams);
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('app:capture-sources', { requestId, sources: sourceList });
+    } else {
+      finish(null);
+      return;
+    }
+
+    pendingCaptureRequest.timeoutId = setTimeout(() => {
+      if (pendingCaptureRequest && pendingCaptureRequest.requestId === requestId) {
+        pendingCaptureRequest = null;
+        finish(null);
+      }
+    }, 60000);
   } catch {
-    callback(null);
+    finish(null);
   }
 }
 
@@ -172,7 +209,16 @@ function createWindow() {
   });
   mainWindow.on('closed', () => {
     remoteInput?.disable('window_closed');
+    if (pendingCaptureRequest) {
+      clearTimeout(pendingCaptureRequest.timeoutId);
+      const cb = pendingCaptureRequest.callback;
+      pendingCaptureRequest = null;
+      try { cb(null); } catch {}
+    }
     mainWindow = null;
+  });
+  mainWindow.on('focus', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(false);
   });
 
   return mainWindow.loadURL(appOrigin).catch(error => {
@@ -196,6 +242,71 @@ function registerIpcHandlers() {
   ipcMain.handle('app:get-config', event => (
     isTrustedIpc(event) ? { defaultServerUrl: (process.env.PRONTOFIX_SERVER_URL || '').trim() } : null
   ));
+  ipcMain.handle('app:notify-request', (event, payload) => {
+    if (!isTrustedIpc(event)) return false;
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const title = typeof payload?.title === 'string' ? payload.title.slice(0, 100) : '';
+    const body = typeof payload?.body === 'string' ? payload.body.slice(0, 200) : '';
+    if (!title && !body) return false;
+    const now = Date.now();
+    if (now - lastNotificationAt < NOTIFICATION_COOLDOWN_MS) return false;
+    lastNotificationAt = now;
+    if (!mainWindow.isFocused()) {
+      if (Notification.isSupported()) {
+        if (activeNotification) {
+          try { activeNotification.close(); } catch {}
+        }
+        activeNotification = new Notification({ title, body });
+        activeNotification.on('click', () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        });
+        activeNotification.show();
+      }
+      mainWindow.flashFrame(true);
+    }
+    return true;
+  });
+  ipcMain.handle('app:dismiss-notification', event => {
+    if (!isTrustedIpc(event)) return false;
+    if (activeNotification) {
+      try { activeNotification.close(); } catch {}
+      activeNotification = null;
+    }
+    return true;
+  });
+  ipcMain.on('app:capture-source-chosen', (event, payload) => {
+    if (!isTrustedIpc(event)) return;
+    if (!pendingCaptureRequest || payload?.requestId !== pendingCaptureRequest.requestId) return;
+    const req = pendingCaptureRequest;
+    pendingCaptureRequest = null;
+    clearTimeout(req.timeoutId);
+    const sourceId = payload?.sourceId;
+    if (sourceId === null) {
+      req.callback(null);
+      return;
+    }
+    if (typeof sourceId !== 'string' || !req.sourceIds.has(sourceId)) {
+      req.callback(null);
+      return;
+    }
+    const source = req.sources.find(s => s.id === sourceId);
+    if (!source) {
+      req.callback(null);
+      return;
+    }
+    sharedCapture = {
+      source: { id: source.id, display_id: source.display_id },
+      screenSourceCount: req.sources.filter(item => item.id.startsWith('screen:')).length
+    };
+    updateCaptureTarget();
+    const streams = { video: source };
+    if (request && request.audioRequested && process.platform !== 'linux') streams.audio = 'loopback';
+    req.callback(streams);
+  });
   ipcMain.handle('app:consume-deep-link', event => {
     if (!isTrustedIpc(event)) return null;
     const link = pendingDeepLink;
@@ -282,6 +393,7 @@ if (!hasLock) {
         chooseCaptureSource(request, callback);
       });
 
+      if (process.platform === 'win32') app.setAppUserModelId('com.prontofix.app');
       registerIpcHandlers();
       await createWindow();
 

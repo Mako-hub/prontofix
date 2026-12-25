@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useId } from 'react';
 import {
   Zap, Share2, Shield, Settings,
-  PhoneOff, Copy, Check, ArrowRight, Play, Radio,
-  Volume2, Info, Globe, Users, RefreshCw
+  PhoneOff, Copy, Check, ArrowRight, Play,
+  Volume2, Info, Globe, Users, RefreshCw,
+  Monitor, MonitorDot, MonitorOff, Headphones, HelpCircle
 } from 'lucide-react';
 import { translations } from './translations';
 import { hasCryptoSubtle } from './identity';
@@ -12,6 +13,7 @@ import {
 } from './contacts';
 import ContactsModal from './ContactsModal';
 import SessionPanels, { SessionPanelToggles } from './SessionPanels';
+import Dialog from './Dialog';
 import useRemoteSession, { normalizeServerUrl } from './useRemoteSession';
 
 const PREFERENCES_KEY = 'prontofix_preferences_v1';
@@ -93,6 +95,39 @@ function getVideoNormalizedCoords(videoEl, clientX, clientY) {
   return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
 }
 
+export function getHostStatus({ pendingViewerId, rtcState, hostViewerLeft, hostControlEnabled }) {
+  if (pendingViewerId) return { kind: 'request', control: false };
+  if (rtcState === 'capturing') return { kind: 'choosing', control: false };
+  if (rtcState === 'connected') return { kind: 'connected', control: Boolean(hostControlEnabled) };
+  if (rtcState === 'disconnected') return { kind: 'reconnecting', control: false };
+  if (rtcState === 'connecting') return { kind: 'connecting', control: false };
+  if (hostViewerLeft) return { kind: 'left', control: false };
+  return { kind: 'waiting', control: false };
+}
+
+function hostStatusLabel(status, t) {
+  switch (status.kind) {
+    case 'request':
+      return { title: t.hostStatusRequestTitle, desc: t.hostStatusRequestDesc, icon: <Headphones className="w-8 h-8 text-amber-400" /> };
+    case 'choosing':
+      return { title: t.hostStatusChoosingTitle, desc: t.hostStatusChoosingDesc, icon: <MonitorDot className="w-8 h-8 text-amber-400 animate-pulse" /> };
+    case 'connected':
+      return {
+        title: t.hostStatusConnectedTitle,
+        desc: status.control ? t.hostStatusConnectedControlDesc : t.hostStatusConnectedDesc,
+        icon: <MonitorDot className="w-8 h-8 text-emerald-400 animate-pulse" />
+      };
+    case 'reconnecting':
+      return { title: t.hostStatusReconnectingTitle, desc: t.hostStatusReconnectingDesc, icon: <RefreshCw className="w-8 h-8 text-amber-400 animate-spin" /> };
+    case 'connecting':
+      return { title: t.hostStatusConnectingTitle, desc: t.hostStatusConnectingDesc, icon: <RefreshCw className="w-8 h-8 text-amber-400 animate-spin" /> };
+    case 'left':
+      return { title: t.hostStatusLeftTitle, desc: t.hostStatusLeftDesc, icon: <MonitorOff className="w-8 h-8 text-slate-400" /> };
+    default:
+      return { title: t.hostStatusWaitingTitle, desc: t.hostStatusWaitingDesc, icon: <Monitor className="w-8 h-8 text-slate-400" /> };
+  }
+}
+
 export default function App() {
   const initialPreferences = useRef(loadPreferences());
   const [password, setPassword] = useState('');
@@ -101,8 +136,17 @@ export default function App() {
   const [inputPassword, setInputPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [copied, setCopied] = useState(false);
-  const [allowControlOnAccept, setAllowControlOnAccept] = useState(true);
   const [openPanel, setOpenPanel] = useState(null);
+  const [waitSeconds, setWaitSeconds] = useState(0);
+
+  useEffect(() => {
+    if (rtcState !== 'signaling') {
+      setWaitSeconds(0);
+      return undefined;
+    }
+    const timer = setInterval(() => setWaitSeconds(s => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [rtcState]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [contactsOpen, setContactsOpen] = useState(false);
@@ -122,7 +166,23 @@ export default function App() {
   const recentsRef = useRef(recents);
   const trashRef = useRef(trash);
   const copyTimerRef = useRef(null);
+  const homeCodeId = useId();
+  const homePasswordId = useId();
+  const hostPinId = useId();
+  const settingsPinId = useId();
+  const qualityId = useId();
+  const audioId = useId();
   const stageRef = useRef(null);
+  const viewerContainerRef = useRef(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [captureSources, setCaptureSources] = useState(null);
+  useEffect(() => {
+    const el = viewerContainerRef.current;
+    if (!el) return;
+    const handler = () => setIsFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', handler);
+    return () => document.removeEventListener('fullscreenchange', handler);
+  }, []);
   const lastMoveSentRef = useRef(0);
 
   const activeLang = language !== 'auto'
@@ -245,7 +305,7 @@ export default function App() {
   });
   const {
     socket, socketConnected, activeServerOrigin, isLocalOnly, mode, roomId, isPermanentId, hostStarting,
-    joinStarting, pendingViewerId, hostViewerLeft, rtcState, dataChannelOpen, messages,
+    joinStarting, pendingViewerId, pendingViewerRoomId, pendingViewerOs, hostViewerLeft, rtcState, dataChannelOpen, messages,
     transfers, playbackBlocked, localControlSupported, localControlBlocked, hostControlEnabled,
     hostControlPending, controlRequestPending, remoteControlSupported,
     remoteControlGranted, remoteControlRequested, remoteControlActive,
@@ -257,6 +317,8 @@ export default function App() {
 
   useEffect(() => {
     if (mode !== 'viewer' || !remoteControlActive) return undefined;
+    const el = stageRef.current;
+    if (!el) return undefined;
     const isTypingTarget = target => {
       if (!target || !(target instanceof HTMLElement)) return false;
       const tag = target.tagName;
@@ -264,24 +326,32 @@ export default function App() {
     };
     const onKeyDown = e => {
       if (isTypingTarget(e.target)) return;
+      if (e.ctrlKey && e.shiftKey && e.key === 'F12') {
+        e.preventDefault();
+        sendRemoteInput({ kind: 'release' });
+        (document.querySelector('header button') || document.body).focus?.();
+        return;
+      }
       e.preventDefault();
       sendRemoteInput({ kind: 'keydown', key: e.key, code: e.code });
     };
     const onKeyUp = e => {
       if (isTypingTarget(e.target)) return;
+      if (e.ctrlKey && e.shiftKey && e.key === 'F12') return;
       e.preventDefault();
       sendRemoteInput({ kind: 'keyup', key: e.key, code: e.code });
     };
     const onBlur = () => {
       sendRemoteInput({ kind: 'release' });
     };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
+    el.addEventListener('keydown', onKeyDown);
+    el.addEventListener('keyup', onKeyUp);
+    el.addEventListener('blur', onBlur);
+    el.focus();
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
+      el.removeEventListener('keydown', onKeyDown);
+      el.removeEventListener('keyup', onKeyUp);
+      el.removeEventListener('blur', onBlur);
     };
   }, [mode, remoteControlActive, sendRemoteInput]);
 
@@ -551,6 +621,37 @@ export default function App() {
       ? t.statusConnectionFailed
       : t.statusConnecting;
 
+  const hostStatus = getHostStatus({ pendingViewerId, rtcState, hostViewerLeft, hostControlEnabled });
+  const { title: hostStatusTitle, desc: hostStatusDesc, icon: hostStatusIcon } = hostStatusLabel(hostStatus, t);
+
+  useEffect(() => {
+    if (pendingViewerId) {
+      window.prontofixDesktop?.app?.notifyRequest?.(t.hostStatusRequestTitle, t.hostStatusRequestDesc);
+    } else {
+      window.prontofixDesktop?.app?.dismissNotification?.();
+    }
+  }, [pendingViewerId, t.hostStatusRequestTitle, t.hostStatusRequestDesc]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (settingsOpen) { setSettingsOpen(false); return; }
+      if (aboutOpen) { setAboutOpen(false); return; }
+      if (captureSources) { setCaptureSources(null); return; }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen, aboutOpen, captureSources]);
+
+  useEffect(() => {
+    const unsub = window.prontofixDesktop?.app?.onCaptureSources?.((payload) => {
+      if (payload && typeof payload.requestId === 'string' && Array.isArray(payload.sources)) {
+        setCaptureSources(payload);
+      }
+    });
+    return () => { if (typeof unsub === 'function') unsub(); };
+  }, []);
+
   return (
     <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col justify-between selection:bg-amber-500 selection:text-slate-950 font-sans relative overflow-hidden">
       <div className="absolute top-[-15%] left-[10%] w-[600px] h-[600px] bg-amber-600/10 rounded-full blur-[160px] pointer-events-none"></div>
@@ -564,9 +665,9 @@ export default function App() {
           <div>
             <div className="flex items-center space-x-2">
               <span className="text-lg font-black tracking-tight text-white">ProntoFix</span>
-              <span className="text-[9px] font-mono uppercase bg-amber-500/10 text-amber-400 border border-amber-500/20 px-2 py-0.5 rounded font-bold">Direct</span>
+              <span className="text-xs font-mono uppercase bg-amber-500/10 text-amber-400 border border-amber-500/20 px-2 py-0.5 rounded font-bold">Direct</span>
             </div>
-            <p className="text-[11px] text-slate-400">{t.tagline}</p>
+            <p className="text-xs text-slate-400">{t.tagline}</p>
           </div>
         </div>
 
@@ -595,7 +696,7 @@ export default function App() {
           <button onClick={() => setContactsOpen(true)} className="px-3 py-2.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-amber-500/40 rounded-xl text-slate-300 hover:text-white transition-all shadow-sm flex items-center space-x-2 group relative" title={t.contactsTitle}>
             <Users className="w-4 h-4 text-amber-400 group-hover:scale-110 transition-transform duration-300" />
             <span className="hidden md:inline text-xs font-bold">{t.contactsTitle}</span>
-            {contacts.length > 0 && <span className="text-[10px] font-mono font-black bg-amber-500/15 text-amber-300 border border-amber-500/30 px-1.5 py-0.5 rounded-md">{contacts.length}</span>}
+            {contacts.length > 0 && <span className="text-xs font-mono font-black bg-amber-500/15 text-amber-300 border border-amber-500/30 px-1.5 py-0.5 rounded-md">{contacts.length}</span>}
           </button>
 
           <button onClick={openSettings} className="p-2.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-xl text-slate-300 hover:text-white transition-all shadow-sm group" title={t.settingsTitle}>
@@ -608,7 +709,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-5xl w-full mx-auto p-6 md:p-12 flex items-center justify-center z-10">
+      <main className={`flex-1 w-full mx-auto p-6 md:p-12 flex items-center justify-center z-10 ${mode === 'viewer' ? '' : 'max-w-5xl'}`}>
         {mode === 'home' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-8 w-full items-stretch">
             <div className="bg-slate-900/60 border border-slate-800/90 rounded-3xl p-8 shadow-2xl backdrop-blur-xl flex flex-col justify-between hover:border-amber-500/40 transition-all duration-300 relative overflow-hidden group">
@@ -622,18 +723,18 @@ export default function App() {
                   {linkedTicket && (
                     <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
                       <span className="font-mono font-bold text-amber-300 tracking-wider">TicketsFix · {linkedTicket}</span>
-                      <button type="button" onClick={() => setLinkedTicket('')} className="text-slate-400 hover:text-white text-[11px] font-mono">✕</button>
+                      <button type="button" onClick={() => setLinkedTicket('')} className="text-slate-400 hover:text-white text-xs font-mono" aria-label={t.closeBtn}>✕</button>
                     </div>
                   )}
                   <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-2">{t.codeLabel}</label>
-                    <input type="text" inputMode="numeric" maxLength={11} placeholder={t.codePlaceholder} value={inputRoomId} onChange={e => setInputRoomId(e.target.value.replace(/[^\d\s]/g, ''))} onKeyDown={e => { if (e.key === 'Enter') connectToSession(); }} className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3.5 font-mono text-lg font-bold text-amber-400 placeholder-slate-600 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 transition-all shadow-inner" />
+                    <label htmlFor={homeCodeId} className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">{t.codeLabel}</label>
+                    <input id={homeCodeId} type="text" inputMode="numeric" maxLength={11} placeholder={t.codePlaceholder} value={inputRoomId} onChange={e => setInputRoomId(e.target.value.replace(/[^\d\s]/g, ''))} onKeyDown={e => { if (e.key === 'Enter') connectToSession(); }} className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3.5 font-mono text-lg font-bold text-amber-400 placeholder-slate-400 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 transition-all shadow-inner" />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-2">{t.passwordLabel}</label>
-                    <input type="password" maxLength={128} placeholder="••••••••" value={inputPassword} onChange={e => setInputPassword(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') connectToSession(); }} className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-sm text-slate-100 placeholder-slate-600 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 transition-all font-mono" />
+                    <label htmlFor={homePasswordId} className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">{t.passwordLabel}</label>
+                    <input id={homePasswordId} type="password" maxLength={128} placeholder="••••••••" value={inputPassword} onChange={e => setInputPassword(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') connectToSession(); }} className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-sm text-slate-100 placeholder-slate-400 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 transition-all font-mono" />
                   </div>
-                  {errorMsg && <div className="p-3.5 bg-red-950/40 border border-red-800/60 rounded-2xl text-xs text-red-400 flex items-center space-x-2.5"><span className="w-2 h-2 rounded-full bg-red-500 animate-ping"></span><span>{errorMsg}</span></div>}
+                  {errorMsg && <div role="alert" className="p-3.5 bg-red-950/40 border border-red-800/60 rounded-2xl text-xs text-red-400 flex items-center space-x-2.5"><span className="w-2 h-2 rounded-full bg-red-500 animate-ping"></span><span>{errorMsg}</span></div>}
                 </div>
               </div>
               <div className="mt-8 pt-6 border-t border-slate-800/80">
@@ -652,15 +753,15 @@ export default function App() {
                 </div>
                 <div className="space-y-5">
                   <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 text-center shadow-inner">
-                    <span className="text-[11px] font-bold uppercase text-slate-400 block mb-1 tracking-wider">{t.myCodeLabel}</span>
-                    <div className="text-4xl font-mono font-black text-white tracking-widest my-2 select-all drop-shadow">{roomId}</div>
+                    <span className="text-xs font-bold uppercase text-slate-400 block mb-1 tracking-wider">{t.myCodeLabel}</span>
+                    <div className="text-4xl font-mono font-black text-white tracking-widest my-2 select-all drop-shadow">{formatDeviceId(roomId)}</div>
                     <button onClick={copyCode} className="mt-2 inline-flex items-center space-x-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-slate-300 rounded-xl text-xs font-medium transition-colors border border-slate-700/60 shadow-sm">
                       {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}<span>{copied ? t.copiedText : t.copyBtn}</span>
                     </button>
                   </div>
                   <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-2">{t.sharePinLabel}</label>
-                    <input type="password" maxLength={128} placeholder={t.sharePinPlaceholder} value={password} onChange={e => setPassword(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-sm text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all font-mono" />
+                    <label htmlFor={hostPinId} className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-2">{t.sharePinLabel}</label>
+                    <input id={hostPinId} type="password" maxLength={128} placeholder={t.sharePinPlaceholder} value={password} onChange={e => setPassword(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-2xl px-4 py-3 text-sm text-slate-100 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all font-mono" />
                   </div>
                 </div>
               </div>
@@ -675,34 +776,40 @@ export default function App() {
 
         {mode === 'host' && (
           <div className="max-w-md w-full bg-slate-900/80 border border-slate-800 rounded-3xl p-8 text-center shadow-2xl backdrop-blur-xl">
-            <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400 mx-auto mb-5 shadow-lg"><Radio className="w-8 h-8 animate-pulse" /></div>
-            <h2 className="text-2xl font-bold text-white mb-2">{t.activeStreamTitle}</h2>
-            <p className="text-xs text-slate-400 mb-6 leading-relaxed">{t.activeStreamDesc}</p>
-            {pendingViewerId && (
-              <div className="mb-6 p-4 bg-amber-950/30 border border-amber-800/50 rounded-2xl">
-                <p className="text-xs text-amber-200 mb-3">{t.incomingViewer}</p>
-                {localControlSupported && (
-                  <label className="flex items-center justify-center space-x-2 text-xs text-slate-200 mb-3 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={allowControlOnAccept}
-                      onChange={e => setAllowControlOnAccept(e.target.checked)}
-                      className="rounded border-slate-600 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
-                    />
-                    <span>{t.allowRemoteControlCheck}</span>
-                  </label>
-                )}
-                <div className="flex space-x-2">
-                  <button onClick={() => acceptViewer(allowControlOnAccept && localControlSupported)} className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold">{t.acceptAndShare}</button>
+            <div className="w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-5 shadow-lg">
+              {hostStatusIcon}
+            </div>
+            <h2 className="text-2xl font-bold text-white mb-2">{hostStatusTitle}</h2>
+            <p className="text-xs text-slate-400 mb-6 leading-relaxed">{hostStatusDesc}</p>
+            {hostStatus.kind === 'request' && (
+              <div role="alertdialog" aria-modal="true" className="mb-6 p-4 bg-amber-950/30 border border-amber-800/50 rounded-2xl text-left">
+                <p className="text-xs text-amber-200 mb-3 font-medium">
+                  {pendingViewerRoomId === ''
+                    ? t.technicianUnidentified
+                    : (contacts.find(c => c.id === pendingViewerRoomId)?.alias
+                      ? `${contacts.find(c => c.id === pendingViewerRoomId).alias} · ${formatDeviceId(pendingViewerRoomId)}`
+                      : `Equipo ${formatDeviceId(pendingViewerRoomId)}, ${t.notInContacts}`)}
+                </p>
+                <p className="text-xs text-slate-300 mb-3 leading-relaxed">
+                  {t.controlDiffDesc}
+                </p>
+                <div className="flex space-x-2 mb-3">
+                  <button onClick={() => acceptViewer(false)} className="flex-1 py-2.5 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold">{t.viewOnlyBtn}</button>
+                  {localControlSupported && (
+                    <button onClick={() => acceptViewer(true)} className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold">{t.viewAndControlBtn}</button>
+                  )}
                   <button onClick={rejectViewer} className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold">{t.rejectViewer}</button>
                 </div>
+                <p className="text-xs text-amber-200/80 leading-relaxed">
+                  {t.acceptHelpWarning}
+                </p>
               </div>
             )}
             {controlRequestPending && (
               <div className="mb-5 p-4 bg-amber-950/40 border border-amber-600/60 rounded-2xl">
                 <p className="text-xs text-amber-200 font-medium mb-3">{t.incomingControlRequest}</p>
                 <div className="flex space-x-2">
-                  <button onClick={enableHostControl} disabled={hostControlPending} className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold">{hostControlPending ? t.hostEnablingControl : t.allowControlBtn}</button>
+                  <button onClick={enableHostControl} disabled={hostControlPending} className="flex-1 py-2 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold">{hostControlPending ? t.hostEnablingControl : t.allowControlBtn}</button>
                   <button onClick={rejectControlRequest} disabled={hostControlPending} className="flex-1 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold">{t.denyControlBtn}</button>
                 </div>
               </div>
@@ -719,21 +826,21 @@ export default function App() {
                   <span>{hostControlPending ? t.hostEnablingControl : (hostControlEnabled ? t.hostControlActive : t.hostControlInactive)}</span>
                 </span>
                 {hostControlEnabled ? (
-                  <button onClick={disableHostControl} className="px-3 py-1.5 bg-red-600/90 hover:bg-red-500 text-white rounded-xl font-bold text-[11px]">{t.hostDisableControlBtn}</button>
+                  <button onClick={disableHostControl} className="px-3 py-1.5 bg-red-700/90 hover:bg-red-600 text-white rounded-xl font-bold text-xs">{t.hostDisableControlBtn}</button>
                 ) : (
-                  <button onClick={enableHostControl} disabled={hostControlPending} className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-xl font-bold text-[11px]">{t.hostEnableControlBtn}</button>
+                  <button onClick={enableHostControl} disabled={hostControlPending} className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white rounded-xl font-bold text-xs">{t.hostEnableControlBtn}</button>
                 )}
               </div>
             )}
             {errorMsg && (
-              <div className="mb-5 p-3 bg-red-950/40 border border-red-800/60 rounded-2xl text-xs text-red-300 flex items-center justify-between">
+              <div role="alert" className="mb-5 p-3 bg-red-950/40 border border-red-800/60 rounded-2xl text-xs text-red-300 flex items-center justify-between">
                 <span>{errorMsg}</span>
-                <button onClick={() => setErrorMsg('')} className="ml-2 text-red-400 hover:text-white font-bold">×</button>
+                <button onClick={() => setErrorMsg('')} className="ml-2 text-red-400 hover:text-white font-bold" aria-label={t.closeBtn}>×</button>
               </div>
             )}
             <div className="bg-slate-950 p-5 rounded-2xl border border-slate-800 mb-6 shadow-inner">
-              <div className="text-[10px] font-bold uppercase text-slate-500 mb-1">{t.sessionCodeLabel}</div>
-              <div className="text-3xl font-mono font-black text-amber-400 tracking-widest">{roomId}</div>
+              <div className="text-xs font-bold uppercase text-slate-400 mb-1">{t.sessionCodeLabel}</div>
+              <div className="text-3xl font-mono font-black text-amber-400 tracking-widest">{formatDeviceId(roomId)}</div>
             </div>
             {(dataChannelOpen || openPanel || transfers.length > 0) && (
               <div className="mb-4 flex items-center justify-center space-x-3">
@@ -742,15 +849,15 @@ export default function App() {
             )}
             <SessionPanels {...panelProps} inline />
             <video ref={localVideoRef} autoPlay playsInline muted className="hidden" />
-            <button onClick={resetSession} className="w-full py-3.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded-2xl shadow-lg shadow-red-600/20 transition-all flex items-center justify-center space-x-2 text-xs cursor-pointer"><PhoneOff className="w-4 h-4" /><span>{t.endSessionBtn}</span></button>
+            <button onClick={resetSession} className="w-full py-3.5 bg-red-700 hover:bg-red-600 text-white font-bold rounded-2xl shadow-lg shadow-red-600/20 transition-all flex items-center justify-center space-x-2 text-xs cursor-pointer"><PhoneOff className="w-4 h-4" /><span>{t.endSessionBtn}</span></button>
           </div>
         )}
 
         {mode === 'viewer' && (
-          <div className="w-full h-[calc(100vh-130px)] flex flex-col bg-slate-900/80 border border-slate-800 rounded-3xl shadow-2xl overflow-hidden relative backdrop-blur-xl">
+          <div ref={viewerContainerRef} className="w-full flex-1 min-h-0 flex flex-col bg-slate-900/80 border border-slate-800 rounded-3xl shadow-2xl overflow-hidden relative backdrop-blur-xl">
             <div className="bg-slate-950 border-b border-slate-800 px-6 py-3 flex items-center justify-between z-20 text-xs">
               <div className="flex items-center space-x-3">
-                <span className={`flex items-center space-x-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-xl font-medium ${rtcState === 'connected' ? 'text-emerald-400' : 'text-amber-400'}`}>
+                <span className={`flex items-center space-x-2 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-xl font-medium ${rtcState === 'connected' ? 'text-emerald-400' : 'text-amber-400'}`} aria-live="polite">
                   <span className={`w-2 h-2 rounded-full ${rtcState === 'connected' ? 'bg-emerald-400 animate-ping' : 'bg-amber-400 animate-pulse'}`}></span><span>{connectionText}</span>
                 </span>
               </div>
@@ -765,7 +872,7 @@ export default function App() {
                         ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 animate-pulse'
                         : (dataChannelOpen && remoteControlSupported)
                           ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400 cursor-pointer'
-                          : 'bg-slate-800 text-slate-500 border-slate-700 cursor-not-allowed'
+                          : 'bg-slate-800 text-slate-400 border-slate-700 cursor-not-allowed'
                   }`}
                   title={
                     remoteControlActive
@@ -787,17 +894,19 @@ export default function App() {
                   </span>
                 </button>
                 <SessionPanelToggles t={t} openPanel={openPanel} onToggle={togglePanel} messages={messages} transfers={transfers} />
-                <button onClick={resetSession} className="px-3.5 py-2 bg-red-600 hover:bg-red-500 text-white font-bold rounded-2xl shadow transition-all flex items-center space-x-1"><PhoneOff className="w-3.5 h-3.5" /><span>{t.disconnectBtn}</span></button>
+                <button onClick={() => { const el = viewerContainerRef.current; if (!el) return; if (document.fullscreenElement) document.exitFullscreen?.(); else el.requestFullscreen?.(); }} className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold">{isFullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}</button>
+                <button onClick={resetSession} className="px-3.5 py-2 bg-red-700 hover:bg-red-600 text-white font-bold rounded-2xl shadow transition-all flex items-center space-x-1"><PhoneOff className="w-3.5 h-3.5" /><span>{t.disconnectBtn}</span></button>
               </div>
             </div>
 
             {errorMsg && (
-              <div className="px-5 py-2 bg-red-950/80 border-b border-red-800/60 text-xs text-red-200 flex items-center justify-between z-20">
+              <div role="alert" className="px-5 py-2 bg-red-950/80 border-b border-red-800/60 text-xs text-red-200 flex items-center justify-between z-20">
                 <span>{errorMsg}</span>
                 <button onClick={() => setErrorMsg('')} className="text-red-300 hover:text-white font-bold">×</button>
               </div>
             )}
 
+            <div className="flex-1 min-h-0 flex flex-row">
             <div
               ref={stageRef}
               tabIndex={0}
@@ -806,9 +915,25 @@ export default function App() {
               onMouseDown={handleVideoMouseDown}
               onMouseUp={handleVideoMouseUp}
               onContextMenu={e => { if (remoteControlActive) e.preventDefault(); }}
-              className={`flex-1 bg-black relative flex items-center justify-center overflow-hidden outline-none select-none ${remoteControlActive ? 'ring-2 ring-inset ring-emerald-500/70 cursor-crosshair' : ''}`}
+              className={`flex-1 min-w-0 bg-black relative flex items-center justify-center overflow-hidden outline-none select-none ${remoteControlActive ? 'ring-2 ring-inset ring-emerald-500/70 cursor-crosshair' : ''}`}
             >
               <video ref={remoteVideoRef} autoPlay playsInline className="w-full h-full object-contain pointer-events-none" />
+              {rtcState !== 'connected' && rtcState !== 'disconnected' && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/90 z-20 text-center px-6">
+                  <p className="text-lg font-bold text-white mb-2">
+                    {rtcState === 'signaling' ? t.viewerWaitingAccept : t.viewerConnectingDevice}
+                  </p>
+                  {rtcState === 'signaling' && (
+                    <p className="text-xs text-slate-400 mb-4" aria-live="off">{waitSeconds}s</p>
+                  )}
+                  <button onClick={resetSession} className="px-4 py-2 bg-red-700 hover:bg-red-600 text-white rounded-xl text-xs font-bold">{t.cancelBtn}</button>
+                </div>
+              )}
+              {rtcState === 'disconnected' && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/60 z-20 text-center px-6">
+                  <p className="text-sm font-bold text-amber-300">{t.viewerReconnecting}</p>
+                </div>
+              )}
               {playbackBlocked && <button onClick={playRemote} className="absolute bottom-5 px-4 py-2 bg-amber-500 text-slate-950 rounded-xl text-xs font-bold z-20">{t.playMedia}</button>}
               {!remoteControlActive && dataChannelOpen && remoteControlSupported && !playbackBlocked && (
                 <div className="absolute bottom-4 left-1/2 -translate-x-1/2 bg-slate-900/90 border border-slate-700/80 text-slate-200 px-4 py-2 rounded-full shadow-xl text-xs flex items-center space-x-2.5 z-10 pointer-events-none">
@@ -818,7 +943,12 @@ export default function App() {
               )}
             </div>
 
-            <SessionPanels {...panelProps} />
+            {openPanel && (
+              <aside className="w-80 shrink-0 border-l border-slate-800 bg-slate-900/95 overflow-y-auto">
+                <SessionPanels {...panelProps} />
+              </aside>
+            )}
+            </div>
           </div>
         )}
       </main>
@@ -832,7 +962,7 @@ export default function App() {
             </div>
             <div className="space-y-4 text-xs">
               <div>
-                <label className="block font-bold text-slate-300 mb-2 uppercase text-[10px]">{t.serverUrlLabel}</label>
+                <label className="block font-bold text-slate-300 mb-2 uppercase text-xs">{t.serverUrlLabel}</label>
                 <div className="flex space-x-2">
                   <input
                     type="text"
@@ -842,26 +972,26 @@ export default function App() {
                       setServerUrlDraft(e.target.value);
                       if (serverTestState.status !== 'idle') setServerTestState({ status: 'idle', message: '' });
                     }}
-                    className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 placeholder-slate-600 focus:outline-none focus:border-amber-500 font-mono"
+                    className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:border-amber-500 font-mono"
                   />
                   <button
                     type="button"
                     onClick={testServerConnection}
                     disabled={serverTestState.status === 'testing'}
-                    className="px-3 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 rounded-xl font-bold text-[11px] shrink-0"
+                    className="px-3 py-2 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 rounded-xl font-bold text-xs shrink-0"
                   >
                     {serverTestState.status === 'testing' ? t.serverTesting : t.serverTestBtn}
                   </button>
                 </div>
-                <p className="mt-1.5 text-[11px] text-slate-400 leading-relaxed">{t.serverUrlHint}</p>
+                <p className="mt-1.5 text-xs text-slate-400 leading-relaxed">{t.serverUrlHint}</p>
                 {serverTestState.message && (
-                  <p className={`mt-1.5 text-[11px] font-medium ${serverTestState.status === 'ok' ? 'text-emerald-400' : serverTestState.status === 'error' ? 'text-red-400' : 'text-amber-300'}`}>
+                  <p className={`mt-1.5 text-xs font-medium ${serverTestState.status === 'ok' ? 'text-emerald-400' : serverTestState.status === 'error' ? 'text-red-400' : 'text-amber-300'}`}>
                     {serverTestState.message}
                   </p>
                 )}
               </div>
               <div>
-                <label className="block font-bold text-slate-300 mb-2 uppercase text-[10px]">{t.languageLabel}</label>
+                <label className="block font-bold text-slate-300 mb-2 uppercase text-xs">{t.languageLabel}</label>
                 <div className="relative">
                   <select value={language} onChange={e => setLanguage(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-amber-500 appearance-none font-medium cursor-pointer">
                     <option value="auto">{t.langAuto}</option><option value="es">Español</option><option value="en">English</option><option value="de">Deutsch</option><option value="it">Italiano</option>
@@ -870,30 +1000,34 @@ export default function App() {
                 </div>
               </div>
               <div>
-                <label className="block font-bold text-slate-300 mb-2 uppercase text-[10px]">{t.imageQuality}</label>
-                <div className="grid grid-cols-3 gap-2">
-                  {[{ id: 'ultra', label: t.qualityUltra }, { id: 'balanced', label: t.qualityBalanced }, { id: 'fast', label: t.qualityFast }].map(item => (
-                    <button key={item.id} onClick={() => setQualityMode(item.id)} className={`py-2 px-2 rounded-xl font-bold uppercase transition-all border ${qualityMode === item.id ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-sm' : 'bg-slate-950 border-slate-800 text-slate-400 hover:bg-slate-800'}`}>{item.label}</button>
-                  ))}
-                </div>
+                <fieldset role="radiogroup" aria-labelledby={qualityId}>
+                  <legend id={qualityId} className="block font-bold text-slate-300 mb-2 uppercase text-xs">{t.imageQuality}</legend>
+                  <div className="grid grid-cols-3 gap-2">
+                    {[{ id: 'ultra', label: t.qualityUltra }, { id: 'balanced', label: t.qualityBalanced }, { id: 'fast', label: t.qualityFast }].map(item => (
+                      <button key={item.id} role="radio" aria-pressed={qualityMode === item.id} onClick={() => setQualityMode(item.id)} className={`py-2 px-2 rounded-xl font-bold uppercase transition-all border ${qualityMode === item.id ? 'bg-amber-500 border-amber-400 text-slate-950 shadow-sm' : 'bg-slate-950 border-slate-800 text-slate-400 hover:bg-slate-800'}`}>{item.label}</button>
+                    ))}
+                  </div>
+                </fieldset>
               </div>
               <div>
-                <label className="block font-bold text-slate-300 mb-2 uppercase text-[10px]">{t.audioLabel}</label>
-                <button onClick={() => setAudioEnabled(!audioEnabled)} className={`w-full py-2.5 px-3 rounded-xl font-bold flex items-center justify-between border transition-all ${audioEnabled ? 'bg-emerald-950/60 border-emerald-800 text-emerald-400' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>
-                  <span className="flex items-center space-x-2"><Volume2 className="w-4 h-4" /><span>{t.audioSystem}</span></span><span>{audioEnabled ? t.yesLabel : t.noLabel}</span>
-                </button>
+                <fieldset role="radiogroup" aria-labelledby={audioId}>
+                  <legend id={audioId} className="block font-bold text-slate-300 mb-2 uppercase text-xs">{t.audioLabel}</legend>
+                  <button role="radio" aria-pressed={audioEnabled} onClick={() => setAudioEnabled(!audioEnabled)} className={`w-full py-2.5 px-3 rounded-xl font-bold flex items-center justify-between border transition-all ${audioEnabled ? 'bg-emerald-950/60 border-emerald-800 text-emerald-400' : 'bg-slate-950 border-slate-800 text-slate-400'}`}>
+                    <span className="flex items-center space-x-2"><Volume2 className="w-4 h-4" /><span>{t.audioSystem}</span></span><span>{audioEnabled ? t.yesLabel : t.noLabel}</span>
+                  </button>
+                </fieldset>
               </div>
               <div>
-                <label className="block font-bold text-slate-300 mb-2 uppercase text-[10px]">{t.permanentPinLabel}</label>
-                <input type="password" maxLength={128} placeholder={t.permanentPinPlaceholder} value={permanentPassword} onChange={e => setPermanentPassword(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 placeholder-slate-600 focus:outline-none focus:border-amber-500 font-mono" />
-                {isPermanentId && <button onClick={() => { if (window.confirm(t.clearPermanentPinConfirm)) socket?.emit('clear-permanent-pin'); setPermanentPassword(''); }} className="mt-2 text-[11px] text-slate-400 hover:text-red-300">{t.clearPermanentPin}</button>}
+                <label htmlFor={settingsPinId} className="block font-bold text-slate-300 mb-2 uppercase text-xs">{t.permanentPinLabel}</label>
+                <input id={settingsPinId} type="password" maxLength={128} placeholder={t.permanentPinPlaceholder} value={permanentPassword} onChange={e => setPermanentPassword(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-slate-100 placeholder-slate-400 focus:outline-none focus:border-amber-500 font-mono" />
+                {isPermanentId && <button onClick={() => { if (window.confirm(t.clearPermanentPinConfirm)) socket?.emit('clear-permanent-pin'); setPermanentPassword(''); }} className="mt-2 text-xs text-slate-400 hover:text-red-300">{t.clearPermanentPin}</button>}
               </div>
               {hasCryptoSubtle() && (
                 <div className="pt-2 border-t border-slate-800/80">
-                  <label className="block font-bold text-slate-300 mb-2 uppercase text-[10px]">{t.deviceIdentityLabel}</label>
+                  <label className="block font-bold text-slate-300 mb-2 uppercase text-xs">{t.deviceIdentityLabel}</label>
                   <div className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5">
-                    <div className="flex items-center space-x-2"><Shield className={`w-4 h-4 ${isPermanentId ? 'text-emerald-400' : 'text-slate-500'}`} /><div><div className="font-mono font-bold text-white text-xs">{roomId}</div>{isPermanentId && <div className="text-[10px] text-emerald-400">{t.permanentIdBadge}</div>}</div></div>
-                    <button onClick={regenerateDeviceId} className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-amber-300 rounded-lg text-[11px] font-bold flex items-center space-x-1 transition-all" title={t.regenerateIdBtn}><RefreshCw className="w-3 h-3" /><span>{t.regenerateIdBtn}</span></button>
+                    <div className="flex items-center space-x-2"><Shield className={`w-4 h-4 ${isPermanentId ? 'text-emerald-400' : 'text-slate-400'}`} /><div><div className="font-mono font-bold text-white text-xs">{formatDeviceId(roomId)}</div>{isPermanentId && <div className="text-xs text-emerald-400">{t.permanentIdBadge}</div>}</div></div>
+                    <button onClick={regenerateDeviceId} className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 hover:text-amber-300 rounded-lg text-xs font-bold flex items-center space-x-1 transition-all" title={t.regenerateIdBtn}><RefreshCw className="w-3 h-3" /><span>{t.regenerateIdBtn}</span></button>
                   </div>
                 </div>
               )}
@@ -924,10 +1058,45 @@ export default function App() {
         </div>
       )}
 
-      <footer className="border-t border-slate-900 bg-slate-950/80 px-8 py-4 flex items-center justify-between text-xs text-slate-500 z-10">
+      {captureSources && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center z-50 p-4" role="dialog" aria-modal="true">
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-2xl w-full shadow-2xl max-h-[80vh] overflow-y-auto">
+            <h3 className="text-sm font-bold text-white mb-4">{t.captureSourceTitle}</h3>
+            <div className="space-y-4">
+              <div>
+                <p className="text-xs text-slate-400 mb-2 font-bold uppercase">Pantallas</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {captureSources.sources.filter(s => s.type === 'screen').map(s => (
+                    <button key={s.id} onClick={() => { window.prontofixDesktop?.app?.chooseCaptureSource?.(captureSources.requestId, s.id); setCaptureSources(null); }} className="bg-slate-950 border border-slate-800 rounded-2xl p-2 hover:border-amber-500/60 transition-all text-left">
+                      <img src={s.thumbnail} alt={s.name} className="w-full rounded-xl mb-2" />
+                      <span className="text-xs text-slate-200">{s.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="text-xs text-slate-400 mb-2 font-bold uppercase">Ventanas</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-60 overflow-y-auto">
+                  {captureSources.sources.filter(s => s.type === 'window').map(s => (
+                    <button key={s.id} onClick={() => { window.prontofixDesktop?.app?.chooseCaptureSource?.(captureSources.requestId, s.id); setCaptureSources(null); }} className="bg-slate-950 border border-slate-800 rounded-2xl p-2 hover:border-amber-500/60 transition-all text-left">
+                      <img src={s.thumbnail} alt={s.name} className="w-full rounded-xl mb-2" />
+                      <span className="text-xs text-slate-200">{s.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+            <button onClick={() => { window.prontofixDesktop?.app?.chooseCaptureSource?.(captureSources.requestId, null); setCaptureSources(null); }} className="mt-4 w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold">{t.cancelBtn}</button>
+          </div>
+        </div>
+      )}
+
+      {mode !== 'viewer' && (
+      <footer className="border-t border-slate-900 bg-slate-950/80 px-8 py-4 flex items-center justify-between text-xs text-slate-400 z-10">
         <div>ProntoFix Core v{appVersion} — {t.footerAuthor}</div>
         <div className="flex items-center space-x-4"><span>WebRTC P2P</span><span>•</span><span>{t.securityWebRTC}</span></div>
       </footer>
+      )}
     </div>
   );
 }

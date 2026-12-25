@@ -7,17 +7,26 @@ contextBridge.exposeInMainWorld('prontofixDesktop', {
     regenerate: () => ipcRenderer.invoke('identity:regenerate'),
     sign: nonce => ipcRenderer.invoke('identity:sign', nonce)
   },
-  app: {
-    getVersion: () => ipcRenderer.invoke('app:get-version'),
-    getConfig: () => ipcRenderer.invoke('app:get-config'),
-    consumeDeepLink: () => ipcRenderer.invoke('app:consume-deep-link'),
-    onDeepLink: callback => {
-      if (typeof callback !== 'function') return () => {};
-      const listener = (_event, payload) => callback(payload);
-      ipcRenderer.on('app:deep-link', listener);
-      return () => ipcRenderer.removeListener('app:deep-link', listener);
-    }
-  },
+    app: {
+      getVersion: () => ipcRenderer.invoke('app:get-version'),
+      getConfig: () => ipcRenderer.invoke('app:get-config'),
+      consumeDeepLink: () => ipcRenderer.invoke('app:consume-deep-link'),
+      notifyRequest: (title, body) => ipcRenderer.invoke('app:notify-request', { title, body }),
+      dismissNotification: () => ipcRenderer.invoke('app:dismiss-notification'),
+      chooseCaptureSource: (requestId, sourceId) => ipcRenderer.send('app:capture-source-chosen', { requestId, sourceId }),
+      onCaptureSources: callback => {
+        if (typeof callback !== 'function') return () => {};
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on('app:capture-sources', listener);
+        return () => ipcRenderer.removeListener('app:capture-sources', listener);
+      },
+      onDeepLink: callback => {
+        if (typeof callback !== 'function') return () => {};
+        const listener = (_event, payload) => callback(payload);
+        ipcRenderer.on('app:deep-link', listener);
+        return () => ipcRenderer.removeListener('app:deep-link', listener);
+      }
+    },
   remoteInput: {
     status: () => ipcRenderer.invoke('remote-input:status'),
     enable: () => ipcRenderer.invoke('remote-input:enable'),
