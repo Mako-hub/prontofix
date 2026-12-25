@@ -34,15 +34,12 @@ Pendiente de probar en Electron real: teclado remoto, pantalla completa, layout 
 
 ## Tests
 
-- `npm test`: 32 pass / 12 fail. Los 12 fallos son preexistentes (`session-panels.test.mjs` falla por `navigator is not defined` en entorno sin DOM). No introducidos por mis cambios.
+- `npm test`: 38 pass / 6 fail. Los 6 fallos son preexistentes (`session-panels.test.mjs`, entorno sin DOM / TDZ de `rtcState` en el render del servidor). No introducidos por estos cambios.
 - `npm run build:client`: OK.
 
 ## Lo que falta para la próxima sesión
 
-1. Completar T8: chat/archivos en panel lateral, `fullscreenchange`, aviso Esc, `navigator.keyboard.lock()` (opcional).
-2. Completar T12–T17 (Fase 3 completa).
-3. Probar en Electron real: notificaciones (T3), selector con miniaturas (T4), Wayland (T4/T8), teclado remoto (T9), pantalla completa (T8), layout a 900x650/1280x800/1920x1080.
-4. Verificar que T2 necesita desplegar el servidor para mostrar quién solicita (viewerRoomId/viewerOs).
-5. Borrar claves de traducción sin uso (activeStreamTitle/activeStreamDesc ya borradas).
-6. Considerar commits convencionales por tarea (T1..T17) antes de mergear.
-7. No hacer push ni desplegar sin que lo pida el usuario. `main` tiene commits locales sin subir.
+1. Probar en Electron real: notificaciones (T3, Windows), selector con miniaturas y Wayland (T4), teclado remoto (T9), pantalla completa (T8), layout a 900×650/1280×800/1920×1080.
+2. Verificar que T2 necesita desplegar el servidor para mostrar quién solicita (`viewerRoomId`/`viewerOs`).
+3. Crear Pull Request para mergear `feat/ui-accessibility` a `main`.
+4. No hacer push ni desplegar sin que lo pida el usuario. `main` tiene commits locales sin subir.
